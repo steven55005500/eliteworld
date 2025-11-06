@@ -1,0 +1,406 @@
+// routes/admin.js
+const express = require("express");
+const jwt = require("jsonwebtoken");
+const router = express.Router();
+
+// ---- Ethers v6 imports (NO ethers.utils.*) ----
+const {
+  Contract,
+  JsonRpcProvider,
+  Wallet,
+  getAddress,   // for validating address
+  parseUnits,   // for amount conversion
+} = require("ethers");
+
+/* ------------------ Load models if available ------------------ */
+let User = null, Deposit = null, Setting = null, Withdrawal = null;
+try { User = require("../models/User"); } catch {}
+try { Deposit = require("../models/Deposit"); } catch {}
+try { Setting = require("../models/Setting"); } catch {}
+try { Withdrawal = require("../models/Withdrawal"); } catch {}
+
+/* ------------------ Config from ENV ------------------ */
+const ADMIN_EMAIL    = process.env.ADMIN_EMAIL    || "admin@example.com";
+const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || "supersecret123";
+const JWT_SECRET     = process.env.JWT_SECRET     || "change_me_please";
+const ADMIN_AUTH     = (process.env.ADMIN_AUTH || "on").toLowerCase() !== "off"; // on by default
+
+/* ------------------ Auth middleware ------------------ */
+function adminAuth(req, res, next) {
+  if (!ADMIN_AUTH) return next(); // auth disabled for testing
+  const hdr = req.headers.authorization || "";
+  const token = hdr.startsWith("Bearer ") ? hdr.slice(7) : null;
+  if (!token) return res.status(401).json({ message: "No token" });
+  try {
+    const payload = jwt.verify(token, JWT_SECRET);
+    if (payload.role !== "admin") return res.status(403).json({ message: "Forbidden" });
+    req.admin = payload;
+    next();
+  } catch (e) {
+    return res.status(401).json({ message: "Invalid/expired token" });
+  }
+}
+
+/* ------------------ POST /api/admin/login ------------------ */
+router.post("/login", async (req, res) => {
+  try {
+    const { email, password } = req.body || {};
+    if (email !== ADMIN_EMAIL || password !== ADMIN_PASSWORD) {
+      return res.status(401).json({ message: "Invalid credentials" });
+    }
+    const token = jwt.sign({ role: "admin", email }, JWT_SECRET, { expiresIn: "7d" });
+    return res.json({ token });
+  } catch (e) {
+    console.error("admin/login error:", e);
+    return res.status(500).json({ message: "Login failed" });
+  }
+});
+
+/* ------------------ GET /api/admin/me ------------------ */
+router.get("/me", adminAuth, (req, res) => {
+  if (!ADMIN_AUTH) return res.json({ role: "admin", email: ADMIN_EMAIL, authDisabled: true });
+  return res.json({ role: "admin", email: req.admin?.email || ADMIN_EMAIL });
+});
+
+/* ------------------ GET /api/admin/users ------------------ */
+router.get("/users", adminAuth, async (req, res) => {
+  try {
+    if (!User) return res.json({ items: [], total: 0, page: 1, limit: 20 });
+
+    const { q = "", page = 1, limit = 20, sort = "-createdAt" } = req.query;
+    const pg = Math.max(1, parseInt(page, 10) || 1);
+    const lim = Math.max(1, Math.min(100, parseInt(limit, 10) || 20));
+
+    const find = {};
+    if (q) {
+      const rx = new RegExp(String(q).trim(), "i");
+      find.$or = [{ name: rx }, { email: rx }, { mobile: rx }, { userId: rx }];
+    }
+
+    const sortMap = {};
+    if (sort) {
+      const dir = sort.startsWith("-") ? -1 : 1;
+      const key = sort.replace(/^-/, "");
+      if (["createdAt", "tradePower", "totalEarned", "name", "userId"].includes(key)) {
+        sortMap[key] = dir;
+      } else {
+        sortMap.createdAt = -1;
+      }
+    }
+
+    const [items, total] = await Promise.all([
+      User.find(find)
+        .sort(sortMap)
+        .skip((pg - 1) * lim)
+        .limit(lim)
+        .select("userId name email mobile tradePower totalEarned createdAt"),
+      User.countDocuments(find),
+    ]);
+
+    res.json({ items, total, page: pg, limit: lim });
+  } catch (e) {
+    console.error("admin/users error:", e);
+    res.status(500).json({ message: "Users fetch error" });
+  }
+});
+
+/* ------------------ GET /api/admin/deposits/summary ------------------ */
+router.get("/deposits/summary", adminAuth, async (_req, res) => {
+  try {
+    if (!Deposit) return res.json({ total: 0, count: 0 });
+    const [sum] = await Deposit.aggregate([
+      { $group: { _id: null, total: { $sum: "$amount" }, count: { $sum: 1 } } },
+    ]);
+    res.json({ total: sum?.total || 0, count: sum?.count || 0 });
+  } catch (e) {
+    console.error("admin/deposits/summary error:", e);
+    res.status(500).json({ message: "Deposit summary error" });
+  }
+});
+
+/* ------------------ GET /api/admin/roi/summary ------------------ */
+router.get("/roi/summary", adminAuth, async (_req, res) => {
+  try {
+    if (!User) return res.json({ total: 0 });
+    const [sum] = await User.aggregate([
+      { $group: { _id: null, total: { $sum: "$totalEarned" } } },
+    ]);
+    res.json({ total: sum?.total || 0 });
+  } catch (e) {
+    console.error("admin/roi/summary error:", e);
+    res.status(500).json({ message: "ROI summary error" });
+  }
+});
+
+/* ------------------ GET /api/admin/settings ------------------ */
+router.get("/settings", adminAuth, async (_req, res) => {
+  try {
+    const defaults = { roiDefault: 5.5, slab20: 6.0, slab300: 6.5, maxROIDays: 20 };
+    if (!Setting) return res.json(defaults);
+    const doc = await Setting.findOne({ key: "core" });
+    return res.json(doc?.value || defaults);
+  } catch (e) {
+    console.error("admin/settings GET error:", e);
+    res.status(500).json({ message: "Failed to fetch settings" });
+  }
+});
+
+/* ------------------ PUT /api/admin/settings ------------------ */
+router.put("/settings", adminAuth, async (req, res) => {
+  try {
+    const value = req.body || {};
+    if (!Setting) return res.json(value);
+    const doc = await Setting.findOneAndUpdate(
+      { key: "core" },
+      { $set: { value } },
+      { upsert: true, new: true }
+    );
+    return res.json(doc.value || {});
+  } catch (e) {
+    console.error("admin/settings PUT error:", e);
+    res.status(500).json({ message: "Failed to save settings" });
+  }
+});
+
+/* ------------------ POST /api/admin/roi/run ------------------ */
+router.post("/roi/run", adminAuth, async (_req, res) => {
+  try {
+    if (!User) return res.json({ ok: true, processed: 0 });
+    const now = new Date();
+    const result = await User.updateMany(
+      { "roiLots.0": { $exists: true } },
+      { $set: { lastSettlement: now } }
+    );
+    return res.json({
+      ok: true,
+      processed: result?.modifiedCount || 0,
+      note: "Minimal ROI run: updated lastSettlement only. Plug real settle logic here.",
+    });
+  } catch (e) {
+    console.error("admin/roi/run error:", e);
+    res.status(500).json({ message: "Failed to run ROI" });
+  }
+});
+
+/* ------------------ WITHDRAWALS LIST ------------------ */
+// GET /api/admin/withdrawals?status=pending&page=1&limit=20&q=
+router.get("/withdrawals", adminAuth, async (req, res) => {
+  try {
+    if (!Withdrawal) return res.json({ items: [], total: 0, page: 1, limit: 20 });
+
+    const { status = "pending", page = 1, limit = 20, q = "" } = req.query;
+    const pg = Math.max(1, parseInt(page, 10) || 1);
+    const lim = Math.max(1, Math.min(100, parseInt(limit, 10) || 20));
+
+    const find = {};
+    if (status && ["pending", "approved", "rejected", "paid"].includes(status)) {
+      find.status = status;
+    }
+    if (q) {
+      const rx = new RegExp(String(q).trim(), "i");
+      find.$or = [{ userId: rx }, { wallet: rx }];
+    }
+
+    const [items, total] = await Promise.all([
+      Withdrawal.find(find).sort({ createdAt: 1 }).skip((pg - 1) * lim).limit(lim),
+      Withdrawal.countDocuments(find),
+    ]);
+
+    res.json({ items, total, page: pg, limit: lim });
+  } catch (e) {
+    console.error("admin/withdrawals list error:", e);
+    res.status(500).json({ message: "Withdrawals fetch error" });
+  }
+});
+
+/* ------------------ CHAIN HELPERS (BSC USDT BEP-20, v6) ------------------ */
+const ERC20_ABI = [
+  "function decimals() view returns (uint8)",
+  "function balanceOf(address) view returns (uint256)",
+  "function transfer(address to, uint256 value) returns (bool)"
+];
+
+function getBscWallet() {
+  const rpc = process.env.BSC_RPC_URL;
+  const pk  = process.env.ADMIN_PRIVATE_KEY;
+  if (!rpc || !pk) throw new Error("Missing BSC_RPC_URL or ADMIN_PRIVATE_KEY");
+  const provider = new JsonRpcProvider(rpc);
+  const wallet   = new Wallet(pk, provider);
+  return { provider, wallet };
+}
+
+async function getUsdtContract() {
+  const { wallet } = getBscWallet();
+  const tokenAddr = process.env.USDT_BSC_CONTRACT;
+  if (!tokenAddr) throw new Error("Missing USDT_BSC_CONTRACT");
+  return new Contract(tokenAddr, ERC20_ABI, wallet);
+}
+
+async function getTokenDecimals(token) {
+  try {
+    const d = await token.decimals();
+    return Number(d);
+  } catch {
+    return Number(process.env.USDT_DECIMALS || 18);
+  }
+}
+
+function isAddr(a) {
+  try { getAddress(a); return true; } catch { return false; }
+}
+
+/** Send USDT (BEP-20) on BSC, returns {hash, meta, confirmations, paidBy} */
+async function sendUsdtBep20(to, amountHuman) {
+  const token     = await getUsdtContract();
+  const decimals  = await getTokenDecimals(token);
+  const amount    = parseUnits(String(amountHuman), decimals);
+
+  // Runner = signer in v6
+  const adminAddr = await token.runner.getAddress();
+  const adminBal  = await token.balanceOf(adminAddr);
+  if (adminBal < amount) {
+    throw new Error("Admin USDT balance is insufficient");
+  }
+
+  const tx   = await token.transfer(to, amount);
+  const conf = Number(process.env.CHAIN_CONFIRMATIONS || 1);
+  const rcpt = await tx.wait(conf);
+
+  return {
+    hash: rcpt?.hash || tx?.hash,
+    meta: {
+      blockNumber: rcpt?.blockNumber,
+      gasUsed: rcpt?.gasUsed?.toString?.() || null,
+      cumulativeGasUsed: rcpt?.cumulativeGasUsed?.toString?.() || null,
+      status: rcpt?.status,
+    },
+    confirmations: conf,
+    paidBy: adminAddr,
+  };
+}
+
+/* ------------------ APPROVE => REAL ON-CHAIN PAY (v6) ------------------ */
+// POST /api/admin/withdrawals/:id/approve  => pending -> approved -> paid (with real txHash)
+router.post("/withdrawals/:id/approve", adminAuth, async (req, res) => {
+  try {
+    if (!Withdrawal) return res.status(500).json({ message: "Withdrawal model missing" });
+
+    // 1) Lock: pending -> approved (prevent double pay)
+    const w = await Withdrawal.findOneAndUpdate(
+      { _id: req.params.id, status: "pending" },
+      { $set: { status: "approved", processedAt: new Date(), note: "Approved: preparing on-chain payout" } },
+      { new: true }
+    );
+
+    if (!w) {
+      const current = await Withdrawal.findById(req.params.id).lean();
+      if (!current) return res.status(404).json({ message: "Not found" });
+      return res.status(400).json({ message: `Cannot approve from status ${current.status}` });
+    }
+
+    // 2) Validate wallet & amount
+    const to  = String(w.wallet || "").trim();
+    const amt = Number(w.amount || 0);
+    if (!isAddr(to)) {
+      await Withdrawal.findByIdAndUpdate(w._id, { $set: { status: "pending", note: "Invalid BSC address" } });
+      return res.status(400).json({ message: "Invalid BSC address (0x...)" });
+    }
+    if (!Number.isFinite(amt) || amt <= 0) {
+      await Withdrawal.findByIdAndUpdate(w._id, { $set: { status: "pending", note: "Invalid amount" } });
+      return res.status(400).json({ message: "Invalid amount" });
+    }
+
+    // 3) Real on-chain transfer (full amount, no fee)
+    let result;
+    try {
+      result = await sendUsdtBep20(to, amt); // {hash, meta, confirmations, paidBy}
+    } catch (chainErr) {
+      console.error("On-chain payout failed:", chainErr);
+      await Withdrawal.findByIdAndUpdate(w._id, {
+        $set: { status: "pending", note: `Chain error: ${chainErr.message || String(chainErr)}` }
+      });
+      return res.status(500).json({ message: "On-chain payout failed. Reverted to pending." });
+    }
+
+    // 4) Mark as paid with real tx hash and meta
+    const paid = await Withdrawal.findByIdAndUpdate(
+      w._id,
+      {
+        $set: {
+          status: "paid",
+          txHash: result.hash,
+          processedAt: new Date(),
+          note: "Paid on-chain (BSC USDT)",
+          tokenContract: process.env.USDT_BSC_CONTRACT || null,
+          confirmations: Number(result.confirmations || 0),
+          paidBy: result.paidBy || null,
+          txMeta: result.meta || null,
+        }
+      },
+      { new: true }
+    );
+
+    return res.json({ message: "Approved & paid on-chain.", withdrawal: paid });
+  } catch (e) {
+    console.error("admin/withdrawals approve->paid error:", e);
+    res.status(500).json({ message: "Approve failed" });
+  }
+});
+
+/* ------------------ REJECT (refund) ------------------ */
+router.post("/withdrawals/:id/reject", adminAuth, async (req, res) => {
+  try {
+    if (!Withdrawal) return res.status(500).json({ message: "Withdrawal model missing" });
+    if (!User) return res.status(500).json({ message: "User model missing" });
+
+    const { note } = req.body || {};
+    const w = await Withdrawal.findById(req.params.id);
+    if (!w) return res.status(404).json({ message: "Not found" });
+    if (!["pending", "approved"].includes(w.status)) {
+      return res.status(400).json({ message: `Cannot reject from status ${w.status}` });
+    }
+
+    // refund original amount to user's app balance
+    await User.updateOne({ userId: w.userId }, { $inc: { totalEarned: +Number(w.amount || 0) } });
+
+    w.status = "rejected";
+    w.note = note || w.note;
+    w.processedAt = new Date();
+    await w.save();
+
+    res.json({ message: "Rejected and amount refunded to user balance.", withdrawal: w });
+  } catch (e) {
+    console.error("admin/withdrawals reject error:", e);
+    res.status(500).json({ message: "Reject failed" });
+  }
+});
+
+/* ------------------ (Optional) MARK-PAID MANUAL FALLBACK ------------------ */
+router.post("/withdrawals/:id/mark-paid", adminAuth, async (req, res) => {
+  try {
+    if (!Withdrawal) return res.status(500).json({ message: "Withdrawal model missing" });
+
+    const { txHash, note } = req.body || {};
+    const w = await Withdrawal.findById(req.params.id);
+    if (!w) return res.status(404).json({ message: "Not found" });
+    if (w.status !== "approved") {
+      return res.status(400).json({ message: `Only approved can be marked paid (current: ${w.status})` });
+    }
+    if (!txHash) {
+      return res.status(400).json({ message: "txHash required to mark as paid" });
+    }
+
+    w.status = "paid";
+    w.txHash = txHash;
+    w.note = note || w.note;
+    w.processedAt = new Date();
+    await w.save();
+
+    res.json({ message: "Marked as paid.", withdrawal: w });
+  } catch (e) {
+    console.error("admin/withdrawals mark-paid error:", e);
+    res.status(500).json({ message: "Mark-paid failed" });
+  }
+});
+
+module.exports = router;

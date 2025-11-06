@@ -1,0 +1,38 @@
+{
+  "name": "eliteworld-backend",
+  "version": "1.0.0",
+  "description": "EliteWorld backend server (Node + Express + MongoDB + BSC Listener)",
+  "main": "server.js",
+  "type": "commonjs",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "nodemon server.js"
+  },
+  "keywords": [
+    "eliteworld",
+    "nodejs",
+    "express",
+    "mongodb",
+    "bep20",
+    "bsc",
+    "usdt"
+  ],
+  "author": "EliteWorld Dev Team",
+  "license": "ISC",
+  "dependencies": {
+    "axios": "^1.7.4",
+    "bcryptjs": "^3.0.3",
+    "cors": "^2.8.5",
+    "dotenv": "^17.2.3",
+    "ethers": "^6.15.0",
+    "express": "^5.1.0",
+    "express-rate-limit": "^8.2.1",
+    "helmet": "^8.1.0",
+    "jsonwebtoken": "^9.0.2",
+    "mongoose": "^8.19.2",
+    "uuid": "^11.0.3"
+  },
+  "devDependencies": {
+    "nodemon": "^3.1.10"
+  }
+}
