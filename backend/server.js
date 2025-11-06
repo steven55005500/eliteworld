@@ -1,5 +1,5 @@
 // server.js
-require("dotenv").config();
+require("dotenv").config({ override: true });
 
 const express   = require("express");
 const mongoose  = require("mongoose");
@@ -10,11 +10,10 @@ const rateLimit = require("express-rate-limit");
 const app = express();
 
 /* -------------------- Config -------------------- */
-const APP_PORT  = Number(process.env.PORT || 5000);
-const MONGO_URI = process.env.MONGO_URI || "mongodb://localhost:27017/eliteworld";
+const APP_PORT  = Number((process.env.PORT || "5000").toString().trim());
+const RAW_URI   = (process.env.MONGO_URI || "mongodb://localhost:27017/eliteworld").trim();
+const RAW_ORIG  = (process.env.CORS_ORIGIN || "http://localhost:3000").trim();
 
-// CORS allowlist (comma-separated)
-const RAW_ORIG   = process.env.CORS_ORIGIN || "http://localhost:3000";
 const ORIGINSSET = new Set(
   RAW_ORIG.split(",").map((s) => s.trim()).filter(Boolean)
 );
@@ -27,12 +26,45 @@ const ORIGINSSET = new Set(
   if (!process.env[k]) console.log(`ℹ️  Optional ENV: ${k} not set (listener may be skipped)`);
 });
 
-// Optional: BSC listener
-let attachPaymentListener = null;
+/* -------------------- Helpers -------------------- */
+const maskMongoUri = (uri) => uri.replace(/:\/\/([^:]+):([^@]+)@/, "://$1:****@");
+
+const sanitizeMongoUri = (uri) => {
+  // Remove common stray chars copied from UIs or chats
+  let u = uri
+    .replace(/\u00A0/g, " ")      // non-breaking space
+    .replace(/[<>]/g, "")         // angle brackets
+    .replace(/\s+/g, " ")         // collapse spaces
+    .trim();
+
+  // If it's an SRV URI, ensure correct host suffix and no port
+  if (u.startsWith("mongodb+srv://")) {
+    // SRV must NOT contain port like :27017 and must end with .mongodb.net
+    if (/:\d+/.test(u)) {
+      throw new Error("MONGO_URI (SRV) must not include a port (e.g., :27017).");
+    }
+    if (!/\.mongodb\.net/.test(u)) {
+      throw new Error("MONGO_URI host must end with .mongodb.net for SRV URIs.");
+    }
+  }
+  // Very basic pattern check
+  if (!/^mongodb(\+srv)?:\/\/.+/.test(u)) {
+    throw new Error("MONGO_URI must start with mongodb:// or mongodb+srv://");
+  }
+  // Prevent accidental garbage like '_mongodb._tcp.7781>' sneaking in
+  if (/_mongodb\._tcp|>\s*$|<\s*$/.test(u)) {
+    throw new Error("MONGO_URI contains invalid artifacts. Copy a fresh URI from Atlas.");
+  }
+  return u;
+};
+
+let MONGO_URI;
 try {
-  attachPaymentListener = require("./ws/listener").attachPaymentListener;
-} catch {
-  // optional
+  MONGO_URI = sanitizeMongoUri(RAW_URI);
+} catch (e) {
+  console.error("❌ MONGO_URI invalid:", e.message);
+  console.error("Received:", maskMongoUri(RAW_URI));
+  process.exit(1);
 }
 
 /* -------------------- App Setup -------------------- */
@@ -126,6 +158,8 @@ app.use((req, res) => {
 let server;
 (async () => {
   try {
+    console.log("🔐 Using MONGO_URI:", maskMongoUri(MONGO_URI));
+    console.log("🌐 Allowed CORS origins:", [...ORIGINSSET].join(", ") || "(none)");
     await mongoose.connect(MONGO_URI, {
       serverSelectionTimeoutMS: 10_000,
       maxPoolSize: 20,
@@ -135,9 +169,15 @@ let server;
 
     server = app.listen(APP_PORT, () => {
       console.log(`🚀 Server running on port ${APP_PORT}`);
-      console.log(`🔗 Allowed CORS origins: ${[...ORIGINSSET].join(", ")}`);
     });
 
+    // Optional: BSC listener
+    let attachPaymentListener = null;
+    try {
+      attachPaymentListener = require("./ws/listener").attachPaymentListener;
+    } catch {
+      // optional
+    }
     if (attachPaymentListener && process.env.BSC_WSS && process.env.USDT_CONTRACT) {
       try {
         attachPaymentListener();
