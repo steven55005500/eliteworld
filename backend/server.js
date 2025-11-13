@@ -1,4 +1,3 @@
-// server.js
 require("dotenv").config({ override: true });
 
 const express   = require("express");
@@ -6,6 +5,7 @@ const mongoose  = require("mongoose");
 const cors      = require("cors");
 const helmet    = require("helmet");
 const rateLimit = require("express-rate-limit");
+const cookieParser = require("cookie-parser");
 
 const app = express();
 
@@ -30,28 +30,19 @@ const ORIGINSSET = new Set(
 const maskMongoUri = (uri) => uri.replace(/:\/\/([^:]+):([^@]+)@/, "://$1:****@");
 
 const sanitizeMongoUri = (uri) => {
-  // Remove common stray chars copied from UIs or chats
   let u = uri
-    .replace(/\u00A0/g, " ")      // non-breaking space
-    .replace(/[<>]/g, "")         // angle brackets
-    .replace(/\s+/g, " ")         // collapse spaces
+    .replace(/\u00A0/g, " ")
+    .replace(/[<>]/g, "")
+    .replace(/\s+/g, " ")
     .trim();
 
-  // If it's an SRV URI, ensure correct host suffix and no port
   if (u.startsWith("mongodb+srv://")) {
-    // SRV must NOT contain port like :27017 and must end with .mongodb.net
-    if (/:\d+/.test(u)) {
-      throw new Error("MONGO_URI (SRV) must not include a port (e.g., :27017).");
-    }
-    if (!/\.mongodb\.net/.test(u)) {
-      throw new Error("MONGO_URI host must end with .mongodb.net for SRV URIs.");
-    }
+    if (/:\d+/.test(u)) throw new Error("MONGO_URI (SRV) must not include a port (e.g., :27017).");
+    if (!/\.mongodb\.net/.test(u)) throw new Error("MONGO_URI host must end with .mongodb.net for SRV URIs.");
   }
-  // Very basic pattern check
   if (!/^mongodb(\+srv)?:\/\/.+/.test(u)) {
     throw new Error("MONGO_URI must start with mongodb:// or mongodb+srv://");
   }
-  // Prevent accidental garbage like '_mongodb._tcp.7781>' sneaking in
   if (/_mongodb\._tcp|>\s*$|<\s*$/.test(u)) {
     throw new Error("MONGO_URI contains invalid artifacts. Copy a fresh URI from Atlas.");
   }
@@ -76,32 +67,49 @@ app.use(
   })
 );
 
-// CORS + preflight
-app.use(
-  cors({
-    origin(origin, cb) {
-      if (!origin) return cb(null, true); // Postman / server-to-server
-      return cb(null, ORIGINSSET.has(origin));
-    },
-    credentials: true,
-  })
-);
+// CORS + cookies (same options for normal + preflight)
+const corsOptions = {
+  origin(origin, cb) {
+    if (!origin) return cb(null, true);      // Postman / server-to-server
+    return cb(null, ORIGINSSET.has(origin)); // only allow listed origins
+  },
+  credentials: true,                         // send cookies
+};
+app.use(cors(corsOptions));
+app.options(/.*/, cors(corsOptions));
 
-// ⚠️ Express 5: use a RegExp (NOT string) for preflight wildcard
-app.options(/.*/, cors());
+// Cookies BEFORE routes
+app.use(cookieParser());
 
 app.use(express.json({ limit: "1mb" }));
 app.use(express.urlencoded({ extended: true, limit: "1mb" }));
 
-// Basic global rate limit
-app.use(
-  rateLimit({
-    windowMs: 60_000,
-    max: 200,
-    standardHeaders: true,
-    legacyHeaders: false,
-  })
-);
+// ===== Rate limiting (dev-friendly) =====
+
+// Global limiter: allow plenty; skip preflight/health/market polling
+const apiLimiter = rateLimit({
+  windowMs: 60_000,
+  max: 800, // higher for dev; tune down in prod
+  standardHeaders: true,
+  legacyHeaders: false,
+  skip: (req) =>
+    req.method === "OPTIONS" ||
+    req.path === "/health" ||
+    req.path === "/version" ||
+    req.path.startsWith("/api/market"),
+});
+app.use(apiLimiter);
+
+// Tight limiter ONLY for brute-force sensitive routes
+const authTightLimiter = rateLimit({
+  windowMs: 60_000,
+  max: 10, // 10 attempts/min
+  standardHeaders: true,
+  legacyHeaders: false,
+});
+// ✅ Apply ONLY to login/register (NOT /me or /refresh)
+app.use("/api/auth/login", authTightLimiter);
+app.use("/api/auth/register", authTightLimiter);
 
 /* ---------------------- Routes ---------------------- */
 const safeMount = (path, modPath) => {

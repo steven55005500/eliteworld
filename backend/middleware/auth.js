@@ -1,31 +1,33 @@
-// middleware/auth.js
 const jwt = require("jsonwebtoken");
 
 module.exports = function (req, res, next) {
   try {
-    // read header (case-insensitive)
-    const hdr = req.headers["authorization"] || req.headers["Authorization"];
-    if (!hdr) return res.status(401).json({ msg: "No Authorization header" });
+    const hdr = req.headers.authorization || req.headers.Authorization || "";
+    if (!hdr) {
+      return res.status(401).json({ code: "NO_TOKEN", msg: "Auth token missing" });
+    }
 
-    // support both "Bearer <token>" and raw token
+    // Support "Bearer <token>" and raw token
     const parts = hdr.split(" ");
     const token = parts.length === 2 && /^Bearer$/i.test(parts[0]) ? parts[1] : hdr.trim();
 
-    // quick rejects
-    if (!token || token === "null" || token === "undefined")
-      return res.status(401).json({ msg: "Token missing" });
+    if (!token || token === "null" || token === "undefined") {
+      return res.status(401).json({ code: "NO_TOKEN", msg: "Auth token missing" });
+    }
 
-    // need secret
     const secret = process.env.JWT_SECRET;
-    if (!secret) return res.status(500).json({ msg: "JWT secret not configured" });
+    if (!secret) {
+      return res.status(500).json({ msg: "JWT secret not configured" });
+    }
 
-    // verify
-    const decoded = jwt.verify(token, secret); // throws if bad
-    // attach to req
+    const decoded = jwt.verify(token, secret); // may throw
     req.user = { userId: decoded.userId, id: decoded.id };
     return next();
   } catch (err) {
-    console.error("Invalid token:", err);
-    return res.status(401).json({ msg: "Invalid or expired token" });
+    console.error("Auth verify error:", err?.name || err);
+    if (err && err.name === "TokenExpiredError") {
+      return res.status(401).json({ code: "TOKEN_EXPIRED", msg: "Access token expired" });
+    }
+    return res.status(401).json({ code: "TOKEN_INVALID", msg: "Invalid token" });
   }
 };
