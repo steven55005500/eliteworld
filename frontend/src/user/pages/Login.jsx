@@ -1,3 +1,4 @@
+// src/pages/Login.jsx
 import React, { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import api from "../api/axios";
@@ -16,28 +17,30 @@ const Login = () => {
     setLoading(true);
 
     try {
-      // Clear old tokens before new login
+      // Clear old session
       localStorage.removeItem("token");
       localStorage.removeItem("user");
 
-const { data } = await api.post("https://eliteworld-backend.onrender.com/api/auth/login",  { userId, password });
+      // Use axios instance baseURL; send relative path
+      const { data } = await api.post("/auth/login", { userId, password });
 
       const token = data?.accessToken || data?.token;
-      if (!token) throw new Error("No token received");
+      if (!token) throw new Error("No token received from server");
 
-      // Save session
+      // Save session (consider switching to HttpOnly cookie in future)
       localStorage.setItem("token", token);
-      if (data?.user) {
-        localStorage.setItem("user", JSON.stringify(data.user));
-      }
+      if (data?.user) localStorage.setItem("user", JSON.stringify(data.user));
 
       navigate("/dashboard");
     } catch (err) {
       console.error("Login failed:", err);
+
       const msg =
-        err.response?.data?.msg ||
-        err.response?.data?.message ||
+        err?.response?.data?.msg ||
+        err?.response?.data?.message ||
+        err?.message ||
         "Invalid User ID or Password";
+
       setErrMsg(msg);
     } finally {
       setLoading(false);
@@ -50,7 +53,7 @@ const { data } = await api.post("https://eliteworld-backend.onrender.com/api/aut
         <h2 className="text-xl font-bold text-center mb-4">User Login</h2>
 
         {errMsg && (
-          <div className="text-red-600 text-sm mb-3 text-center">
+          <div className="text-red-600 text-sm mb-3 text-center" role="alert" aria-live="polite">
             {errMsg}
           </div>
         )}
@@ -77,9 +80,8 @@ const { data } = await api.post("https://eliteworld-backend.onrender.com/api/aut
           <button
             type="submit"
             disabled={loading}
-            className={`w-full text-white py-2 rounded transition ${
-              loading ? "bg-gray-400" : "bg-green-500 hover:bg-green-600"
-            }`}
+            aria-busy={loading}
+            className={`w-full text-white py-2 rounded transition ${loading ? "bg-gray-400" : "bg-green-500 hover:bg-green-600"}`}
           >
             {loading ? "Logging in..." : "Login"}
           </button>

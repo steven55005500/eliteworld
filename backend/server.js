@@ -97,6 +97,22 @@ const authLimiter = rateLimit({
 app.use("/api/auth/login", authLimiter);
 app.use("/api/auth/register", authLimiter);
 
+/* -------------------- Health (guaranteed) -------------------- */
+// Add a guaranteed API health endpoint (useful for load balancers, uptime checks, and your frontend)
+app.get("/api/health", (req, res) => {
+  // simple log so you can see health checks in Railway HTTP logs
+  console.log(`Health check from: ${req.ip || req.headers['x-forwarded-for'] || 'unknown'}`);
+  return res.json({
+    ok: true,
+    env: process.env.NODE_ENV || "development",
+    time: new Date().toISOString(),
+    service: "eliteworld",
+  });
+});
+
+// keep legacy /health route too (backwards compatibility)
+app.get("/health", (req, res) => res.json({ ok: true, ts: Date.now() }));
+
 /* ---------------------- Routes ---------------------- */
 const safeMount = (path, mod) => {
   try {
@@ -120,9 +136,6 @@ try {
 } catch {
   app.get("/api/admin/ping", (req, res) => res.json({ ok: true }));
 }
-
-/* -------------------- Health -------------------- */
-app.get("/health", (req, res) => res.json({ ok: true, ts: Date.now() }));
 
 /* -------------------- Errors -------------------- */
 app.use((err, req, res, next) => {
