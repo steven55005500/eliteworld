@@ -14,7 +14,7 @@ const app = express();
 const APP_PORT = Number((process.env.PORT || "5000").toString().trim());
 const RAW_URI = (process.env.MONGO_URI || "mongodb://localhost:27017/eliteworld").trim();
 
-// FRONTEND LIVE URL
+// Main production frontend
 const FRONTEND = "https://stupendous-genie-0da7fb.netlify.app";
 
 /* -------------------- Helpers -------------------- */
@@ -41,23 +41,33 @@ app.use(
   })
 );
 
-// CORS
+/* -------------------- CORS (MAIN + PREVIEW SUPPORT) -------------------- */
+
+const allowedOrigins = [
+  FRONTEND,  
+  /^https:\/\/.*--stupendous-genie-0da7fb\.netlify\.app$/ // ALL Netlify preview URLs
+];
+
 const corsOptions = {
   origin: (origin, cb) => {
-    if (!origin) return cb(null, true);
-    const allowed = [FRONTEND];
-    if (allowed.includes(origin)) return cb(null, true);
+    if (!origin) return cb(null, true);  // allow Postman / server-to-server
+
+    const allowed = allowedOrigins.some(rule =>
+      rule instanceof RegExp ? rule.test(origin) : rule === origin
+    );
+
+    if (allowed) return cb(null, true);
+
     return cb(new Error("CORS blocked: " + origin));
   },
   credentials: true,
 };
 
 app.use(cors(corsOptions));
-app.options(/.*/, cors(corsOptions))
+app.options(/.*/, cors(corsOptions));
 
-// Cookies
+/* -------------------- Body + Cookies -------------------- */
 app.use(cookieParser());
-
 app.use(express.json({ limit: "1mb" }));
 app.use(express.urlencoded({ extended: true, limit: "1mb" }));
 
@@ -101,10 +111,10 @@ try {
   app.get("/api/admin/ping", (req, res) => res.json({ ok: true }));
 }
 
-/* -------------------- Health -------------------- */
+/* -------------------- Health Endpoint -------------------- */
 app.get("/health", (req, res) => res.json({ ok: true, ts: Date.now() }));
 
-/* -------------------- Errors -------------------- */
+/* -------------------- Error Handler -------------------- */
 app.use((err, req, res, next) => {
   console.error("Middleware error:", err.message);
   res.status(500).json({ message: "Server error" });
@@ -115,14 +125,16 @@ app.use((req, res) => {
   res.status(404).json({ message: "Route not found" });
 });
 
-/* -------------------- Start -------------------- */
+/* -------------------- Start Server -------------------- */
 let server;
 (async () => {
   try {
     await mongoose.connect(MONGO_URI, { serverSelectionTimeoutMS: 10000 });
     console.log("MongoDB Connected");
 
-    server = app.listen(APP_PORT, () => console.log(`Server on port ${APP_PORT}`));
+    server = app.listen(APP_PORT, () =>
+      console.log(`Server on port ${APP_PORT}`)
+    );
   } catch (err) {
     console.error("Mongo Error:", err.message);
     process.exit(1);
