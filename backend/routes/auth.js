@@ -25,10 +25,12 @@ function signRefresh(user) {
   );
 }
 function setRefreshCookie(res, token) {
+  const isProd = process.env.NODE_ENV === "production";
+  // For cross-site cookies: SameSite=None and secure=true required in production
   res.cookie("refresh_token", token, {
     httpOnly: true,
-    secure: process.env.NODE_ENV === "production",
-    sameSite: "lax",
+    secure: isProd,
+    sameSite: isProd ? "none" : "lax",
     path: "/api/auth",
     maxAge: 7 * 24 * 60 * 60 * 1000,
   });
@@ -39,7 +41,7 @@ router.post("/register", async (req, res) => {
   try {
     let { name, email, mobile, password, sponsorId } = req.body;
     if (!name || !email || !mobile || !password) {
-      return res.status(400).json({ msg: "All fields are required" });
+      return res.status(400).json({ message: "All fields are required" });
     }
 
     email = String(email).trim().toLowerCase();
@@ -47,12 +49,12 @@ router.post("/register", async (req, res) => {
 
     const existing = await User.findOne({ $or: [{ email }, { mobile }] });
     if (existing) {
-      return res.status(400).json({ msg: "Email or mobile already registered" });
+      return res.status(400).json({ message: "Email or mobile already registered" });
     }
 
     if (sponsorId) {
       const sponsor = await User.findOne({ userId: sponsorId });
-      if (!sponsor) return res.status(400).json({ msg: "Invalid sponsorId" });
+      if (!sponsor) return res.status(400).json({ message: "Invalid sponsorId" });
     }
 
     let userId;
@@ -81,15 +83,15 @@ router.post("/register", async (req, res) => {
 
     return res.json({
       success: true,
-      msg: "Registration successful",
+      message: "Registration successful",
       user: { userId: user.userId, name: user.name, email: user.email },
     });
   } catch (err) {
     console.error("Register error:", err);
     if (err && err.code === 11000) {
-      return res.status(400).json({ msg: "Duplicate value: email/mobile/referralId already exists" });
+      return res.status(400).json({ message: "Duplicate value: email/mobile/referralId already exists" });
     }
-    return res.status(500).json({ msg: "Server error" });
+    return res.status(500).json({ message: "Server error" });
   }
 });
 
@@ -98,17 +100,17 @@ router.post("/login", async (req, res) => {
   try {
     const { userId, password } = req.body;
     if (!userId || !password) {
-      return res.status(400).json({ msg: "All fields are required" });
+      return res.status(400).json({ message: "All fields are required" });
     }
 
     const user = await User.findOne({ userId });
-    if (!user) return res.status(400).json({ msg: "User not found" });
+    if (!user) return res.status(400).json({ message: "User not found" });
 
     const isMatch = await bcrypt.compare(password, user.password);
-    if (!isMatch) return res.status(400).json({ msg: "Invalid password" });
+    if (!isMatch) return res.status(400).json({ message: "Invalid password" });
 
     if (!process.env.JWT_SECRET || !process.env.REFRESH_SECRET) {
-      return res.status(500).json({ msg: "Server misconfiguration: JWT/REFRESH secret missing" });
+      return res.status(500).json({ message: "Server misconfiguration: JWT/REFRESH secret missing" });
     }
 
     user.dailyROI = getROI(user.tradePower || 0);
@@ -120,13 +122,13 @@ router.post("/login", async (req, res) => {
 
     return res.json({
       success: true,
-      msg: "Login successful",
+      message: "Login successful",
       user: { name: user.name, email: user.email, userId: user.userId },
       accessToken,
     });
   } catch (err) {
     console.error("Login error:", err);
-    return res.status(500).json({ msg: "Server error" });
+    return res.status(500).json({ message: "Server error" });
   }
 });
 
@@ -134,11 +136,18 @@ router.post("/login", async (req, res) => {
 router.post("/refresh", async (req, res) => {
   try {
     const token = req.cookies?.refresh_token;
-    if (!token) return res.status(401).json({ code: "NO_REFRESH", msg: "No refresh token" });
+    if (!token) return res.status(401).json({ code: "NO_REFRESH", message: "No refresh token" });
 
-    const payload = jwt.verify(token, process.env.REFRESH_SECRET);
+    let payload;
+    try {
+      payload = jwt.verify(token, process.env.REFRESH_SECRET);
+    } catch (e) {
+      const code = e.name === "TokenExpiredError" ? "REFRESH_EXPIRED" : "REFRESH_INVALID";
+      return res.status(401).json({ code, message: "Refresh failed" });
+    }
+
     const user = await User.findOne({ userId: payload.userId }, { _id: 1, userId: 1, role: 1, name: 1 });
-    if (!user) return res.status(401).json({ code: "REFRESH_INVALID", msg: "User not found" });
+    if (!user) return res.status(401).json({ code: "REFRESH_INVALID", message: "User not found" });
 
     // optional rotation
     const newRefresh = signRefresh(user);
@@ -147,8 +156,8 @@ router.post("/refresh", async (req, res) => {
     const accessToken = signAccess(user);
     return res.json({ accessToken });
   } catch (err) {
-    const code = err.name === "TokenExpiredError" ? "REFRESH_EXPIRED" : "REFRESH_INVALID";
-    return res.status(401).json({ code, msg: "Refresh failed" });
+    console.error("Refresh error:", err);
+    return res.status(500).json({ message: "Server error" });
   }
 });
 
