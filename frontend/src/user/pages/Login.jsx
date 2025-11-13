@@ -1,26 +1,46 @@
 import React, { useState } from "react";
-import axios from "axios";
+import { useNavigate } from "react-router-dom";
+import api from "../api/axios";
 
 const Login = () => {
+  const navigate = useNavigate();
+
   const [userId, setUserId] = useState("");
   const [password, setPassword] = useState("");
-  const API_URL = process.env.REACT_APP_API_URL || "http://localhost:5000";
+  const [loading, setLoading] = useState(false);
+  const [errMsg, setErrMsg] = useState("");
 
   const handleLogin = async (e) => {
     e.preventDefault();
-    try {
-      const res = await axios.post(`${API_URL}/api/auth/login`, { userId, password });
+    setErrMsg("");
+    setLoading(true);
 
-      if (res.data.token) {
-        localStorage.setItem("token", res.data.token);
-        localStorage.setItem("user", JSON.stringify(res.data.user));
-        window.location.href = "/dashboard";
-      } else {
-        alert("Login failed: No token received.");
+    try {
+      // Clear old tokens before new login
+      localStorage.removeItem("token");
+      localStorage.removeItem("user");
+
+      const { data } = await api.post("/auth/login", { userId, password });
+
+      const token = data?.accessToken || data?.token;
+      if (!token) throw new Error("No token received");
+
+      // Save session
+      localStorage.setItem("token", token);
+      if (data?.user) {
+        localStorage.setItem("user", JSON.stringify(data.user));
       }
+
+      navigate("/dashboard");
     } catch (err) {
-      console.error(err);
-      alert(err.response?.data?.msg || "Invalid credentials");
+      console.error("Login failed:", err);
+      const msg =
+        err.response?.data?.msg ||
+        err.response?.data?.message ||
+        "Invalid User ID or Password";
+      setErrMsg(msg);
+    } finally {
+      setLoading(false);
     }
   };
 
@@ -28,26 +48,42 @@ const Login = () => {
     <div className="flex flex-col items-center justify-center min-h-screen bg-gray-100">
       <div className="bg-white p-6 rounded-lg shadow-lg w-80">
         <h2 className="text-xl font-bold text-center mb-4">User Login</h2>
-        <input
-          type="text"
-          placeholder="User ID"
-          value={userId}
-          onChange={(e) => setUserId(e.target.value)}
-          className="border p-2 w-full mb-3 rounded"
-        />
-        <input
-          type="password"
-          placeholder="Password"
-          value={password}
-          onChange={(e) => setPassword(e.target.value)}
-          className="border p-2 w-full mb-4 rounded"
-        />
-        <button
-          onClick={handleLogin}
-          className="w-full bg-green-500 text-white py-2 rounded hover:bg-green-600 transition"
-        >
-          Login
-        </button>
+
+        {errMsg && (
+          <div className="text-red-600 text-sm mb-3 text-center">
+            {errMsg}
+          </div>
+        )}
+
+        <form onSubmit={handleLogin}>
+          <input
+            type="text"
+            placeholder="User ID"
+            value={userId}
+            onChange={(e) => setUserId(e.target.value)}
+            className="border p-2 w-full mb-3 rounded"
+            required
+          />
+
+          <input
+            type="password"
+            placeholder="Password"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            className="border p-2 w-full mb-4 rounded"
+            required
+          />
+
+          <button
+            type="submit"
+            disabled={loading}
+            className={`w-full text-white py-2 rounded transition ${
+              loading ? "bg-gray-400" : "bg-green-500 hover:bg-green-600"
+            }`}
+          >
+            {loading ? "Logging in..." : "Login"}
+          </button>
+        </form>
       </div>
     </div>
   );

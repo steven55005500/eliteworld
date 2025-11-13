@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from "react";
-import axios from "axios";
+import api from "../api/axios";           // ⬅️ use the configured axios instance
 import DepositModal from "./DepositModal";
 import { FileText } from "lucide-react";
 
@@ -11,21 +11,43 @@ const DashboardCard = () => {
     lastSettlement: "",
   });
 
-  const API_URL = process.env.REACT_APP_API_URL || "http://localhost:5000";
-  const token = localStorage.getItem("token");
-
-  // ✅ Fetch trade/user data on mount
+  // ✅ Fetch trade/user data on mount (single call)
   useEffect(() => {
+    let cancelled = false;
+
+    const fetchUserTrade = async () => {
+      try {
+        const { data } = await api.get("/auth/me"); // interceptor adds Authorization + handles refresh
+        const user = data.user || data;
+        if (cancelled) return;
+
+        setTradeData({
+          tradePower: Number(user.tradePower) || 0,
+          totalEarned: Number(user.totalEarned) || 0,
+          lastSettlement:
+            user.lastSettlement ||
+            new Date().toLocaleString("en-US", {
+              hour12: true,
+              hour: "2-digit",
+              minute: "2-digit",
+              second: "2-digit",
+            }),
+        });
+      } catch (err) {
+        // 401s are handled (refresh or redirect) by interceptor; just log for debugging
+        console.debug("Error fetching user trade data:", err?.response?.data || err.message);
+      }
+    };
+
     fetchUserTrade();
+    return () => { cancelled = true; };
   }, []);
 
-  const fetchUserTrade = async () => {
+  // ✅ Reuse after successful deposit
+  const refetchAfterDeposit = async () => {
     try {
-      const res = await axios.get(`${API_URL}/api/auth/me`, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-
-      const user = res.data.user || res.data;
+      const { data } = await api.get("/auth/me");
+      const user = data.user || data;
       setTradeData({
         tradePower: Number(user.tradePower) || 0,
         totalEarned: Number(user.totalEarned) || 0,
@@ -38,16 +60,16 @@ const DashboardCard = () => {
             second: "2-digit",
           }),
       });
-    } catch (err) {
-      console.error("Error fetching user trade data:", err);
+    } catch (e) {
+      console.debug("Refetch after deposit failed:", e?.response?.data || e.message);
     }
   };
 
   // ✅ Calculate ROI based on TP
   const getDailyROI = (tp) => {
-    if(tp >= 3000) return 7.0;
-    if (tp >= 300) return 6.5;
-    if (tp >= 20) return 6.0;
+    if (tp >= 3000) return 7.0;
+    if (tp >= 300)  return 6.5;
+    if (tp >= 20)   return 6.0;
     return 5.5;
   };
 
@@ -71,7 +93,7 @@ const DashboardCard = () => {
             ${dailyEarn.toFixed(2)} (+{roi}%)
           </span>
           <button
-            onClick={() => (window.location.href = "/withdraw-history")}
+            onClick={() => (window.location.href = "/income-history")}
             className="flex items-center gap-1 text-purple-500 font-semibold hover:text-purple-700 transition"
           >
             <FileText size={16} />
@@ -107,7 +129,7 @@ const DashboardCard = () => {
       <DepositModal
         isOpen={isDepositOpen}
         onClose={() => setDepositOpen(false)}
-        onDepositSuccess={fetchUserTrade}
+        onDepositSuccess={refetchAfterDeposit} // refreshed with api instance
       />
     </>
   );

@@ -1,6 +1,7 @@
+// src/pages/Withdraw.jsx
 import React, { useState, useEffect } from "react";
 import { useLocation } from "react-router-dom";
-import axios from "axios";
+import api from "../api/axios"; // shared axios instance with token + refresh handling
 import bnbLogo from "../assets/usdt.png";
 
 const Withdraw = () => {
@@ -10,26 +11,16 @@ const Withdraw = () => {
   const [wallet, setWallet] = useState("");
   const [loading, setLoading] = useState(false);
 
-  const API_URL = process.env.REACT_APP_API_URL || "http://localhost:5000";
-  const token = localStorage.getItem("token");
-
   const getNum = (v) => Number(v ?? 0) || 0;
 
-  // ✅ Fetch full "You Earned" balance
+  // Fetch full "You Earned" balance
   const fetchUserBalance = async () => {
     try {
-      const res = await axios.get(`${API_URL}/api/auth/me`, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-
+      const res = await api.get("/auth/me");
       const u = res.data?.user || res.data || {};
       // backend sometimes returns `youEarn`, sometimes `totalEarned`
       // pick whichever is present; DON'T double count direct/level if already added server-side
-      const earned =
-        getNum(u.youEarn) !== 0
-          ? getNum(u.youEarn)
-          : getNum(u.totalEarned);
-
+      const earned = getNum(u.youEarn) !== 0 ? getNum(u.youEarn) : getNum(u.totalEarned);
       setBalance(earned);
     } catch (err) {
       console.error("❌ Error fetching user balance:", err);
@@ -45,28 +36,26 @@ const Withdraw = () => {
 
   const handleExchangeToTP = async () => {
     if (balance <= 0) return alert("No balance available to exchange!");
-    if (!window.confirm(`Exchange $${balance.toFixed(2)} to TP balance?`)) return;
+    if (!window.confirm(`Exchange $${Number(balance).toFixed(2)} to TP balance?`)) return;
 
     try {
       setLoading(true);
-      const res = await axios.post(
-        `${API_URL}/api/trade/exchange`,
-        { amount: balance },
-        { headers: { Authorization: `Bearer ${token}` } }
-      );
+      const res = await api.post("/trade/exchange", { amount: balance });
 
-      if (res.data.success) {
-        alert(res.data.message || "Exchange successful!");
+      if (res?.data?.success ?? true) {
+        // some backends return success boolean, some don't — handle gracefully
+        alert(res.data?.message || "Exchange successful!");
         // server typically returns `balance` (new totalEarned) or `totalEarned`
-        const newBal = getNum(res.data.balance ?? res.data.totalEarned);
-        setBalance(newBal);
-        setTimeout(fetchUserBalance, 600);
+        const newBal = getNum(res.data?.balance ?? res.data?.totalEarned);
+        if (newBal) setBalance(newBal);
+        // re-sync from server to be safe
+        await fetchUserBalance();
       } else {
-        alert(res.data.message || "Exchange failed");
+        alert(res.data?.message || "Exchange failed");
       }
     } catch (err) {
       console.error("Exchange error:", err);
-      alert(err.response?.data?.message || "Server error");
+      alert(err?.response?.data?.message || "Server error");
     } finally {
       setLoading(false);
     }
@@ -80,25 +69,22 @@ const Withdraw = () => {
 
     try {
       setLoading(true);
-      const res = await axios.post(
-        `${API_URL}/api/withdraw/request`,
-        { amount: Number(amount), wallet },
-        { headers: { Authorization: `Bearer ${token}` } }
-      );
+      const res = await api.post("/withdraw/request", { amount: Number(amount), wallet });
 
-      if (res.data.success) {
+      if (res?.data?.success) {
         alert(res.data.message || "Withdrawal successful!");
-        const newBal = getNum(res.data.newBalance);
-        setBalance(newBal);
+        const newBal = getNum(res.data.newBalance ?? res.data.balance ?? res.data.totalEarned);
+        if (newBal || newBal === 0) setBalance(newBal);
         setAmount("");
         setWallet("");
-        setTimeout(fetchUserBalance, 600);
+        // re-sync to be safe
+        await fetchUserBalance();
       } else {
-        alert(res.data.message || "Withdrawal failed!");
+        alert(res.data?.message || "Withdrawal failed!");
       }
     } catch (err) {
       console.error("Withdraw error:", err);
-      alert(err.response?.data?.message || "Server error");
+      alert(err?.response?.data?.message || "Server error");
     } finally {
       setLoading(false);
     }
@@ -143,9 +129,7 @@ const Withdraw = () => {
             className="w-full p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-400 outline-none mb-4"
           />
 
-          <label className="text-gray-600 text-sm mb-1 block">
-            BSC-USDT Receiving address:
-          </label>
+          <label className="text-gray-600 text-sm mb-1 block">BSC-USDT Receiving address:</label>
           <input
             type="text"
             placeholder="Eg. 0x4df...3das"
@@ -157,9 +141,7 @@ const Withdraw = () => {
           <button
             type="submit"
             disabled={loading}
-            className={`w-full ${
-              loading ? "bg-gray-400" : "bg-green-500 hover:bg-green-600"
-            } text-white font-semibold py-3 rounded-full transition`}
+            className={`w-full ${loading ? "bg-gray-400" : "bg-green-500 hover:bg-green-600"} text-white font-semibold py-3 rounded-full transition`}
           >
             {loading ? "Processing..." : "Continue"}
           </button>

@@ -1,12 +1,11 @@
+// src/pages/IncomeHistory.jsx
 import React, { useEffect, useState } from "react";
-import axios from "axios";
 import { ArrowLeft, CheckCircle2 } from "lucide-react";
+import api from "../api/axios"; // use shared axios instance (attaches token + refresh)
 
-const WithdrawHistory = () => {
+const IncomeHistory = () => {
   const [history, setHistory] = useState([]);
   const [loading, setLoading] = useState(true);
-  const API_URL = process.env.REACT_APP_API_URL || "http://localhost:5000";
-  const token = localStorage.getItem("token");
 
   useEffect(() => {
     fetchAllHistory();
@@ -14,25 +13,24 @@ const WithdrawHistory = () => {
   }, []);
 
   const fetchAllHistory = async () => {
-    if (!token) return;
     setLoading(true);
     try {
-      const [withdrawRes, tradeRes, depositRes, incomeRes] = await Promise.all([
-        axios.get(`${API_URL}/api/withdraw/history`, {
-          headers: { Authorization: `Bearer ${token}` },
-        }),
-        axios.get(`${API_URL}/api/trade/history`, {
-          headers: { Authorization: `Bearer ${token}` },
-        }),
-        axios.get(`${API_URL}/api/deposit/history`, {
-          headers: { Authorization: `Bearer ${token}` },
-        }),
-        axios.get(`${API_URL}/api/income/history`, {
-          headers: { Authorization: `Bearer ${token}` },
-        }),
+      // parallel fetch: withdraw, trade (exchange), deposit, income (referrals), roi history
+      const [
+        withdrawRes,
+        tradeRes,
+        depositRes,
+        incomeRes,
+        roiRes,
+      ] = await Promise.all([
+        api.get("/withdraw/history").catch(() => ({ data: { history: [] } })),
+        api.get("/trade/history").catch(() => ({ data: { history: [] } })),
+        api.get("/deposit/history").catch(() => ({ data: { history: [] } })),
+        api.get("/income/history").catch(() => ({ data: { history: [] } })),
+        api.get("/roi/history").catch(() => ({ data: { history: [] } })), // new endpoint
       ]);
 
-      // ✅ Normalize each list into a common shape
+      // Normalize each list into a common shape
       const withdrawHistory =
         withdrawRes.data.history?.map((item) => ({
           _id: item._id,
@@ -60,8 +58,7 @@ const WithdrawHistory = () => {
           createdAt: item.createdAt,
         })) || [];
 
-      // 🆕 Referral incomes (Direct + Level N)
-      // server returns: { userId(receiver), fromUserId, type: "Direct"|"Level X", amount, createdAt }
+      // Referral incomes (Direct + Level N)
       const incomeHistory =
         incomeRes.data.history?.map((item) => ({
           _id: item._id,
@@ -72,40 +69,56 @@ const WithdrawHistory = () => {
           fromUserId: item.fromUserId, // (optional to show)
         })) || [];
 
-      // merge & sort desc by time
+      // ROI / Daily earnings history from backend
+      const roiHistory =
+        roiRes.data.history?.map((item) => ({
+          _id: item._id,
+          type: item.type || "Daily ROI",
+          status: item.status ?? "Credited",
+          amount: Number(item.amount || 0),
+          createdAt: item.createdAt,
+          lotId: item.lotId,
+          dayIndex: item.dayIndex,
+        })) || [];
+
+      // Merge & sort desc by createdAt (most recent first)
       const combined = [
         ...withdrawHistory,
         ...tradeHistory,
         ...depositHistory,
         ...incomeHistory,
+        ...roiHistory,
       ].sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
 
       setHistory(combined);
     } catch (err) {
       console.error("Error fetching history:", err);
+      setHistory([]);
     } finally {
       setLoading(false);
     }
   };
 
-  // small UI helpers
+  // UI helpers
   const formatAmount = (n) => (Number.isFinite(n) ? n.toFixed(4) : "0.0000");
   const isWithdraw = (t) => t === "Withdraw";
-  const isDeposit = (t) => t.includes("Deposit");
+  const isDeposit = (t) => t?.includes("Deposit");
   const isExchange = (t) => t === "Exchange to TP";
-  const isIncome = (t) => t === "Direct" || t.startsWith("Level ");
+  const isIncome = (t) => t === "Direct" || (t && t.startsWith && t.startsWith("Level "));
+  const isRoi = (t) => t === "Daily ROI" || t === "ROI";
 
   const badgeClass = (type) => {
     if (isWithdraw(type)) return "bg-red-100 text-red-600";
     if (isDeposit(type)) return "bg-blue-100 text-blue-600";
     if (isExchange(type)) return "bg-emerald-100 text-emerald-700";
+    if (isRoi(type)) return "bg-yellow-100 text-yellow-800";
     if (isIncome(type)) return "bg-purple-100 text-purple-700";
     return "bg-gray-100 text-gray-600";
   };
 
   const amountClass = (type) => {
     if (isWithdraw(type)) return "text-red-600";
-    // all others are credits
+    // ROI and others are credits
     return "text-green-600";
   };
 
@@ -129,9 +142,7 @@ const WithdrawHistory = () => {
 
       <div className="bg-white rounded-2xl shadow-md p-4">
         {loading ? (
-          <div className="text-center text-gray-400 py-10">
-            Loading…
-          </div>
+          <div className="text-center text-gray-400 py-10">Loading…</div>
         ) : history.length > 0 ? (
           history.map((item) => (
             <div
@@ -140,22 +151,26 @@ const WithdrawHistory = () => {
             >
               <div className="flex justify-between items-center">
                 <div className="min-w-0">
-                  <p className="text-gray-800 font-semibold truncate">
-                    {item.type}
-                  </p>
-                  <span
-                    className={`${badgeClass(item.type)} text-xs font-medium px-2 py-0.5 rounded-full`}
-                  >
-                    {item.status}
-                  </span>
-                  <p className="text-gray-400 text-xs mt-1">
-                    {new Date(item.createdAt).toLocaleString("en-US")}
-                    {isIncome(item.type) && item.fromUserId ? (
-                      <span className="ml-2 text-gray-400">
-                        • from: {item.fromUserId}
-                      </span>
-                    ) : null}
-                  </p>
+                  <p className="text-gray-800 font-semibold truncate">{item.type}</p>
+
+                  <div className="flex items-center gap-2 mt-1">
+                    <span
+                      className={`${badgeClass(item.type)} text-xs font-medium px-2 py-0.5 rounded-full`}
+                    >
+                      {item.status}
+                    </span>
+
+                    {/* Optional extra info for ROI or referral */}
+                    <div className="text-gray-400 text-xs">
+                      {new Date(item.createdAt).toLocaleString()}
+                      {isIncome(item.type) && item.fromUserId ? (
+                        <span className="ml-2 text-gray-400">• from: {item.fromUserId}</span>
+                      ) : null}
+                      {isRoi(item.type) && item.dayIndex ? (
+                        <span className="ml-2 text-gray-400">• Day {item.dayIndex}</span>
+                      ) : null}
+                    </div>
+                  </div>
                 </div>
 
                 <div className={`${amountClass(item.type)} font-semibold text-sm`}>
@@ -175,4 +190,4 @@ const WithdrawHistory = () => {
   );
 };
 
-export default WithdrawHistory;
+export default IncomeHistory;

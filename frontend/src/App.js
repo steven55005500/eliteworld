@@ -10,17 +10,15 @@ import Dashboard from "./user/pages/Dashboard.jsx";
 import Deposit from "./user/pages/Deposit";
 import Withdraw from "./user/pages/Withdraw";
 import Transactions from "./user/pages/Transactions";
-import WithdrawalHistory from "./user/pages/WithdrawalHistory";
+import WithdrawalHistory from "./user/pages/IncomeHistory.jsx";
 import TradingStatusPage from "./user/pages/TradingStatusPage";
 import TradePowerPage from "./user/pages/TradePowerPage";
 
 /* ------------ Admin pages ------------ */
 import AdminPanel from "./admin/pages/AdminPanel.jsx";
-// (Optional, if you created these)
 import AdminUsers from "./admin/pages/AdminUsers.jsx";
 import AdminROI from "./admin/pages/AdminROI.jsx";
 import AdminSettings from "./admin/pages/AdminSettings.jsx";
-// (Optional admin login page if you have it)
 import AdminLogin from "./admin/pages/AdminLogin.jsx";
 import AdminWithdrawals from "./admin/pages/AdminWithdrawals";
 
@@ -31,13 +29,12 @@ function RequireAuth({ children }) {
 }
 
 // Admin area is kept separate from user auth.
-// We only check for a token stored at localStorage.admintoken.
 function RequireAdmin({ children }) {
   const hasAdmin = !!localStorage.getItem("admintoken");
   return hasAdmin ? children : <Navigate to="/admin/login" replace />;
 }
 
-// Public-only for user login/register (prevents showing login if already logged-in)
+// Public-only for user register (prevents showing register if already logged-in)
 function PublicOnly({ children }) {
   const { user } = useAuth();
   return user ? <Navigate to="/dashboard" replace /> : children;
@@ -51,15 +48,12 @@ export default function App() {
           {/* Default → Dashboard */}
           <Route path="/" element={<Navigate to="/dashboard" replace />} />
 
-          {/* ✅ Public user routes */}
-          <Route
-            path="/login"
-            element={
-              <PublicOnly>
-                <Login />
-              </PublicOnly>
-            }
-          />
+          {/* NOTE: /login intentionally NOT wrapped with PublicOnly.
+              The Login page itself controls whether to show the form or a "you're logged in" banner.
+              This ensures typing /login in the address bar will always render the Login page. */}
+          <Route path="/login" element={<Login />} />
+
+          {/* Keep register as public-only (optional) */}
           <Route
             path="/register"
             element={
@@ -69,7 +63,7 @@ export default function App() {
             }
           />
 
-          {/* ✅ Protected user routes */}
+          {/* Protected user routes */}
           <Route
             path="/dashboard"
             element={
@@ -119,7 +113,7 @@ export default function App() {
             }
           />
           <Route
-            path="/withdraw-history"
+            path="/income-history"
             element={
               <RequireAuth>
                 <WithdrawalHistory />
@@ -127,9 +121,8 @@ export default function App() {
             }
           />
 
-          {/* ✅ Admin routes (role-independent; only admintoken required) */}
-          {/* If you have an admin login page, uncomment this: */}
-           <Route path="/admin/login" element={<AdminLogin />} /> 
+          {/* Admin */}
+          <Route path="/admin/login" element={<AdminLogin />} />
 
           <Route
             path="/admin"
@@ -139,8 +132,6 @@ export default function App() {
               </RequireAdmin>
             }
           />
-
-          {/* Optional nested admin pages, if you created them */}
           <Route
             path="/admin/users"
             element={
@@ -149,14 +140,14 @@ export default function App() {
               </RequireAdmin>
             }
           />
-
-                <Route path="/admin/withdrawals" element={
-                  <RequireAdmin>
-                    <AdminWithdrawals  />
-               </RequireAdmin>
-                }
-                />
-
+          <Route
+            path="/admin/withdrawals"
+            element={
+              <RequireAdmin>
+                <AdminWithdrawals />
+              </RequireAdmin>
+            }
+          />
           <Route
             path="/admin/roi"
             element={
@@ -174,7 +165,7 @@ export default function App() {
             }
           />
 
-          {/* 404 Fallback */}
+          {/* 404 */}
           <Route path="*" element={<div style={{ padding: 24 }}>Not Found</div>} />
         </Routes>
       </BrowserRouter>
