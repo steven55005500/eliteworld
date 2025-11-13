@@ -1,7 +1,8 @@
 // src/pages/Login.jsx
 import React, { useState } from "react";
 import { useNavigate } from "react-router-dom";
-import api from "../api/axios";
+// <-- Use the axios instance you showed me (src/user/api/axios.js)
+import api from "../user/api/axios";
 
 const Login = () => {
   const navigate = useNavigate();
@@ -35,11 +36,13 @@ const Login = () => {
     } catch (err) {
       console.error("Login failed:", err);
 
+      // Better network-aware message
       const msg =
         err?.response?.data?.msg ||
         err?.response?.data?.message ||
         err?.message ||
-        "Invalid User ID or Password";
+        // network level errors from axios have message 'Network Error'
+        (err?.code === "ERR_NETWORK" ? "Network Error — cannot reach API" : "Invalid User ID or Password");
 
       setErrMsg(msg);
     } finally {
@@ -61,20 +64,24 @@ const Login = () => {
         <form onSubmit={handleLogin}>
           <input
             type="text"
+            name="userId"
             placeholder="User ID"
             value={userId}
             onChange={(e) => setUserId(e.target.value)}
             className="border p-2 w-full mb-3 rounded"
             required
+            autoComplete="username"
           />
 
           <input
             type="password"
+            name="password"
             placeholder="Password"
             value={password}
             onChange={(e) => setPassword(e.target.value)}
             className="border p-2 w-full mb-4 rounded"
             required
+            autoComplete="current-password"
           />
 
           <button
