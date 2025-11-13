@@ -45,8 +45,8 @@ app.use(
 // allow explicit FRONTEND plus any netlify preview that matches pattern
 const allowedOrigins = [
   FRONTEND,
-  // allow preview deploys like https://<random>--stupendous-genie-0da7fb.netlify.app
-  new RegExp(`^https:\\/\\/.*--${FRONTEND.replace(/^https?:\\/\\//, "").replace(/\./g, "\\.")}$`)
+  // safe fixed RegExp for previews like: https://<random>--stupendous-genie-0da7fb.netlify.app
+  /^https:\/\/.*--stupendous-genie-0da7fb\.netlify\.app$/
 ];
 
 const corsOptions = {
