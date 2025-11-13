@@ -1,43 +1,45 @@
-// src/api/axios.js
+// src/user/api/axios.js
 import axios from "axios";
 
 /*
-  Behavior:
-  - If REACT_APP_API_URL is set, use it.
-  - If running on localhost/127.0.0.1 -> use local backend
-  - Otherwise use Railway production URL
+  Behavior (explicit):
+  - If REACT_APP_API_URL is set at build time, use it.
+  - Else: if NODE_ENV === "development" -> use local backend (http://localhost:5000).
+  - Otherwise -> use production Railway URL.
 */
 
 // Production backend (no trailing /api)
 const PROD_API = "https://eliteworld-production.up.railway.app";
 
-// Env override (set in Vercel or .env.local)
+// Env override (may be empty string)
 const rawEnv = (process.env.REACT_APP_API_URL || "").replace(/\/+$/, "");
 
-// Decide API_BASE
+// Decide base using NODE_ENV to avoid accidental localhost in prod builds
 let API_BASE = "";
 
 if (rawEnv) {
+  // honor explicit override (useful for staging)
   API_BASE = rawEnv;
-} else if (typeof window !== "undefined") {
-  const host = window.location.hostname || "";
-  if (host === "localhost" || host === "127.0.0.1") {
-    API_BASE = "http://localhost:5000/api";
-  } else {
-    API_BASE = PROD_API;
-  }
+} else if (process.env.NODE_ENV === "development") {
+  // safe default for local dev builds
+  API_BASE = "http://localhost:5000";
+} else {
+  // production default
+  API_BASE = PROD_API;
 }
 
-// Ensure API_BASE contains /api segment
+// Ensure API_BASE contains /api segment exactly once
+API_BASE = API_BASE.replace(/\/+$/, "");
 if (!/\/api(\/|$)/i.test(API_BASE)) {
-  API_BASE = API_BASE.replace(/\/+$/, "") + "/api";
+  API_BASE = `${API_BASE}/api`;
 }
 
-console.debug("API base URL:", API_BASE);
+console.log("[axios] API base URL:", API_BASE); // visible in browser console
 
 /* --- Axios instance --- */
 const api = axios.create({
   baseURL: API_BASE,
+  // NOTE: set withCredentials true only if your backend expects cookies + CORS is configured accordingly
   withCredentials: true,
 });
 
@@ -70,14 +72,12 @@ api.interceptors.response.use(
   (r) => r,
   async (err) => {
     const { config, response } = err;
-    // Network error (no response) -> just reject
     if (!response) return Promise.reject(err);
 
     if (response.status === 401 && !config._retry) {
       config._retry = true;
 
       if (isRefreshing) {
-        // queue the request until refresh completes
         return new Promise((resolve, reject) => {
           refreshQueue.push({
             resolve: (token) => {
@@ -92,7 +92,6 @@ api.interceptors.response.use(
       isRefreshing = true;
 
       try {
-        // construct refresh URL robustly
         const baseNoApi = API_BASE.replace(/\/api\/?$/, "");
         const refreshUrl = `${baseNoApi}/api/auth/refresh`;
 
@@ -108,16 +107,14 @@ api.interceptors.response.use(
 
           processQueue(null, newToken);
           isRefreshing = false;
-          return api(config); // retry original
+          return api(config);
         } else {
-          // no token in response -> treat as failed
           processQueue(new Error("No token in refresh response"));
         }
       } catch (refreshErr) {
         processQueue(refreshErr, null);
       }
 
-      // if refresh failed: logout
       isRefreshing = false;
       localStorage.removeItem("token");
       window.location.href = "/login";
