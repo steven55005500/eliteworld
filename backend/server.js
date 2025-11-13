@@ -1,4 +1,4 @@
-// server.js (production-ready with Netlify preview CORS)
+// server.js (Production + Vercel CORS)
 require("dotenv").config({ override: true });
 
 const express = require("express");
@@ -11,11 +11,13 @@ const cookieParser = require("cookie-parser");
 const app = express();
 
 /* -------------------- Config -------------------- */
-const APP_PORT = Number((process.env.PORT || "5000").toString().trim());
+const APP_PORT = Number((process.env.PORT || "5000").trim());
 const RAW_URI = (process.env.MONGO_URI || "mongodb://localhost:27017/eliteworld").trim();
 
-// Prefer env frontend if provided otherwise fallback to the known domain
-const FRONTEND = (process.env.CORS_ORIGIN || "https://stupendous-genie-0da7fb.netlify.app").split(",")[0].trim();
+// FRONTEND from env or fallback
+const FRONTEND = (process.env.CORS_ORIGIN || "https://eliteworld.vercel.app")
+  .split(",")[0]
+  .trim();
 
 /* -------------------- Helpers -------------------- */
 const sanitizeMongoUri = (uri) => {
@@ -41,20 +43,30 @@ app.use(
   })
 );
 
-/* -------------------- CORS (MAIN + PREVIEW SUPPORT) -------------------- */
-// allow explicit FRONTEND plus any netlify preview that matches pattern
+/* -------------------- CORS (ONLY VERCEL SUPPORT) -------------------- */
 const allowedOrigins = [
   FRONTEND,
-  // safe fixed RegExp for previews like: https://<random>--stupendous-genie-0da7fb.netlify.app
-  /^https:\/\/.*--stupendous-genie-0da7fb\.netlify\.app$/
+
+  // Vercel Preview Deployments:
+  /^https:\/\/eliteworld-[a-z0-9]+--himesh-lohanas-projects\.vercel\.app$/,
+  /^https:\/\/eliteworld-[a-z0-9]+\.himesh-lohanas-projects\.vercel\.app$/,
+  /^https:\/\/.*-himesh-lohanas-projects\.vercel\.app$/,
+
+  // Production domain
+  "https://eliteworld.vercel.app",
 ];
 
 const corsOptions = {
   origin: (origin, cb) => {
-    if (!origin) return cb(null, true); // allow curl/postman/server-to-server
-    const ok = allowedOrigins.some(rule => (rule instanceof RegExp ? rule.test(origin) : rule === origin));
+    if (!origin) return cb(null, true); // Postman/server allowed
+
+    const ok = allowedOrigins.some((rule) =>
+      rule instanceof RegExp ? rule.test(origin) : rule === origin
+    );
+
     if (ok) return cb(null, true);
-    console.warn("❌ CORS blocked:", origin);
+
+    console.warn("❌ CORS BLOCKED:", origin);
     return cb(new Error("CORS blocked"));
   },
   credentials: true,
@@ -69,13 +81,14 @@ app.use(express.json({ limit: "1mb" }));
 app.use(express.urlencoded({ extended: true, limit: "1mb" }));
 
 /* -------------------- Rate Limiting -------------------- */
-const globalLimiter = rateLimit({
-  windowMs: 60_000,
-  max: 800,
-  standardHeaders: true,
-  legacyHeaders: false,
-});
-app.use(globalLimiter);
+app.use(
+  rateLimit({
+    windowMs: 60_000,
+    max: 800,
+    standardHeaders: true,
+    legacyHeaders: false,
+  })
+);
 
 const authLimiter = rateLimit({
   windowMs: 60_000,
@@ -90,7 +103,7 @@ const safeMount = (path, mod) => {
     app.use(path, require(mod));
     console.log(`Mounted ${path}`);
   } catch (e) {
-    console.warn(`Route missing: ${mod}`, e?.message || "");
+    console.warn(`Missing route file: ${mod}`);
   }
 };
 
@@ -113,11 +126,12 @@ app.get("/health", (req, res) => res.json({ ok: true, ts: Date.now() }));
 
 /* -------------------- Errors -------------------- */
 app.use((err, req, res, next) => {
-  console.error("Middleware error:", err?.message || err);
-  // If this was a CORS error, respond 403 so browser sees it
+  console.error("Middleware Error:", err?.message || err);
+
   if (String(err).toLowerCase().includes("cors")) {
     return res.status(403).json({ message: "CORS blocked" });
   }
+
   return res.status(500).json({ message: "Server error" });
 });
 
@@ -127,14 +141,15 @@ app.use((req, res) => {
 });
 
 /* -------------------- Start -------------------- */
-let server;
 (async () => {
   try {
-    console.log("Connecting to Mongo:", MONGO_URI.replace(/(mongodb.*:).*@/, "$1****@"));
+    console.log("Connecting Mongo:", MONGO_URI.replace(/(mongodb.*:).*@/, "$1****@"));
     await mongoose.connect(MONGO_URI, { serverSelectionTimeoutMS: 10000 });
-    console.log("MongoDB Connected");
 
-    server = app.listen(APP_PORT, () => console.log(`Server on port ${APP_PORT}`));
+    console.log("MongoDB Connected");
+    app.listen(APP_PORT, () =>
+      console.log(`🚀 Server running on port ${APP_PORT}`)
+    );
   } catch (err) {
     console.error("Mongo Error:", err?.message || err);
     process.exit(1);
