@@ -1,3 +1,4 @@
+// backend/middleware/auth.js
 const jwt = require("jsonwebtoken");
 
 module.exports = function (req, res, next) {
@@ -17,17 +18,29 @@ module.exports = function (req, res, next) {
 
     const secret = process.env.JWT_SECRET;
     if (!secret) {
+      console.error("Auth verify error: JWT_SECRET is not configured in environment");
       return res.status(500).json({ msg: "JWT secret not configured" });
     }
 
-    const decoded = jwt.verify(token, secret); // may throw
-    req.user = { userId: decoded.userId, id: decoded.id };
-    return next();
+    // Helpful debug log (safe-ish): token length and start/end to detect truncation/wrong value.
+    // This avoids printing the whole token in logs.
+    console.debug("Auth token metadata:", { len: token.length, head: token.slice(0, 8), tail: token.slice(-6) });
+
+    jwt.verify(token, secret, (err, decoded) => {
+      if (err) {
+        // Log explicit error name for quicker diagnosis
+        console.error("Auth verify error:", err.name, err.message);
+        if (err.name === "TokenExpiredError") {
+          return res.status(401).json({ code: "TOKEN_EXPIRED", msg: "Access token expired" });
+        }
+        // Signature / malformed errors come here (JsonWebTokenError)
+        return res.status(401).json({ code: "TOKEN_INVALID", msg: "Invalid token" });
+      }
+      req.user = { userId: decoded.userId, id: decoded.id };
+      return next();
+    });
   } catch (err) {
-    console.error("Auth verify error:", err?.name || err);
-    if (err && err.name === "TokenExpiredError") {
-      return res.status(401).json({ code: "TOKEN_EXPIRED", msg: "Access token expired" });
-    }
-    return res.status(401).json({ code: "TOKEN_INVALID", msg: "Invalid token" });
+    console.error("Auth middleware unexpected error:", err && err.stack ? err.stack : err);
+    return res.status(500).json({ message: "Server error" });
   }
 };

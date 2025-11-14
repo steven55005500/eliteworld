@@ -94,6 +94,12 @@ const authLimiter = rateLimit({
   windowMs: 60_000,
   max: 10,
 });
+
+console.log("NODE_ENV:", process.env.NODE_ENV);
+console.log("JWT_SECRET set:", !!process.env.JWT_SECRET);
+console.log("REFRESH_SECRET set:", !!process.env.REFRESH_SECRET);
+console.log("CORS_ORIGINS:", process.env.CORS_ORIGINS);
+
 app.use("/api/auth/login", authLimiter);
 app.use("/api/auth/register", authLimiter);
 
