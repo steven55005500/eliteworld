@@ -26,15 +26,16 @@ function signRefresh(user) {
 }
 function setRefreshCookie(res, token) {
   const isProd = process.env.NODE_ENV === "production";
-  // For cross-site cookies: SameSite=None and secure=true required in production
   res.cookie("refresh_token", token, {
     httpOnly: true,
     secure: isProd,
     sameSite: isProd ? "none" : "lax",
-    path: "/api/auth",
+    path: "/",                // ← change to root
     maxAge: 7 * 24 * 60 * 60 * 1000,
   });
+  console.log("setRefreshCookie: sent refresh_token cookie (secure=%s, path=/)", isProd);
 }
+
 
 /* -------------------- REGISTER -------------------- */
 router.post("/register", async (req, res) => {
