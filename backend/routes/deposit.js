@@ -78,8 +78,8 @@ router.post("/create", auth, async (req, res) => {
 router.post("/initiate", auth, async (req, res) => {
   try {
     const amount = Number(req.body?.amount || 0);
-    if (!Number.isFinite(amount) || amount < 20) {
-      return res.status(400).json({ message: "Min $20" });
+    if (!Number.isFinite(amount) || amount < 0) {
+      return res.status(400).json({ message: "Min $0" });
     }
 
     const user = await User.findOne({ userId: req.user.userId });
