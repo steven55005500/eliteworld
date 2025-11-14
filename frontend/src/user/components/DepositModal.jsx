@@ -86,10 +86,10 @@ export default function DepositWizardModal({ isOpen, onClose, onDepositSuccess }
     };
   }, [amount]);
 
-  const minOk = parseFloat(amount || "0") >= 20;
+  const minOk = parseFloat(amount || "0") >= 0;
 
   const startPayment = async () => {
-    if (!minOk) return alert("Min $20 USDT required.");
+    if (!minOk) return alert("Min $0 USDT required.");
     try {
       setSubmitting(true);
 
@@ -192,7 +192,7 @@ export default function DepositWizardModal({ isOpen, onClose, onDepositSuccess }
             <div style={{ border:'1px solid #e5e7eb', padding:12, borderRadius:12, marginBottom:12 }}>
               <div style={{ display:'flex', alignItems:'center', gap:8 }}>
                 <div style={{ width:32, height:32, borderRadius:8, background:'#f3f4f6' }} />
-                <div style={{ fontSize:14, color:'#374151' }}>Min $20 USDT</div>
+                <div style={{ fontSize:14, color:'#374151' }}>Min $0 USDT</div>
               </div>
             </div>
 
