@@ -1,7 +1,7 @@
 // src/user/pages/Login.jsx
 import React, { useState } from "react";
 import { useNavigate } from "react-router-dom";
-import api from "../../api/userAxios";
+import api from "../../api/userAxios"; // confirm this path matches your project
 
 const Login = () => {
   const navigate = useNavigate();
@@ -10,28 +10,58 @@ const Login = () => {
   const [loading, setLoading] = useState(false);
   const [errMsg, setErrMsg] = useState("");
 
+  // Try to confirm session when backend uses cookie-only auth
+  const confirmSessionThenNavigate = async () => {
+    try {
+      const res = await api.get("/auth/me");
+      console.log("[login] /auth/me response:", res?.status, res?.data);
+      if (res?.data?.user) {
+        localStorage.setItem("user", JSON.stringify(res.data.user));
+        navigate("/dashboard");
+      } else {
+        setErrMsg("Session check failed after login.");
+      }
+    } catch (e) {
+      console.error("[login] session confirm failed:", e);
+      setErrMsg("Could not confirm session after login.");
+    }
+  };
+
   const handleLogin = async (e) => {
     e.preventDefault();
     setErrMsg("");
     setLoading(true);
 
     try {
-      // clear previous session
+      // clear previous
       localStorage.removeItem("token");
       localStorage.removeItem("user");
 
-      const { data } = await api.post("/auth/login", { userId, password });
+      const res = await api.post("/auth/login", { userId, password });
+      console.log("[login] /auth/login response:", res?.status, res?.data, res?.headers);
 
-      const token = data?.accessToken || data?.token;
-      if (!token) throw new Error(data?.message || "No token received from server");
+      const data = res?.data || {};
+      const token = data?.accessToken || data?.token || data?.access_token;
 
-      localStorage.setItem("token", token);
-      if (data?.user) localStorage.setItem("user", JSON.stringify(data.user));
+      if (token) {
+        // token-based flow
+        localStorage.setItem("token", token);
+        if (data?.user) localStorage.setItem("user", JSON.stringify(data.user));
+        navigate("/dashboard");
+        return;
+      }
 
-      // navigate to protected route
-      navigate("/dashboard");
+      // if success true or 200 but no token -> maybe cookie-based flow
+      if (data?.success === true || res.status === 200) {
+        await confirmSessionThenNavigate();
+        return;
+      }
+
+      // fallback: show server message
+      const msg = data?.message || data?.msg || "Login failed (no token)";
+      setErrMsg(msg);
     } catch (err) {
-      console.error("Login failed:", err);
+      console.error("[login] error:", err);
       const msg =
         err?.response?.data?.message ||
         err?.response?.data?.msg ||
