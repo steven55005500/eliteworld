@@ -1,55 +1,95 @@
 // scripts/sweepPending.js
+
+require("dotenv").config();
 const mongoose = require("mongoose");
 const Pending = require("../models/Pending");
 const { HDNodeWallet, ethers } = require("ethers");
-
-require("dotenv").config();
 
 (async () => {
   await mongoose.connect(process.env.MONGO_URI, {});
 
   const provider = new ethers.JsonRpcProvider(process.env.BSC_RPC_HTTP);
-  const usdt = new ethers.Contract(
-    process.env.USDT_CONTRACT,
-    ["function transfer(address to, uint256 value) returns (bool)"],
+
+  // BSC-USD token contract (fixed)
+  const TOKEN_CONTRACT = "0x55d398326f99059ff775485246999027b3197955";
+
+  const token = new ethers.Contract(
+    TOKEN_CONTRACT,
+    [
+      "function transfer(address to, uint256 value) returns (bool)",
+      "function balanceOf(address account) view returns (uint256)",
+      "function decimals() view returns (uint8)"
+    ],
     provider
   );
 
   const master = process.env.MASTER_SWEEP_ADDRESS;
   if (!master) throw new Error("MASTER_SWEEP_ADDRESS not set");
 
-  // Find received pendings not yet swept
-  const pendings = await Pending.find({ status: "received", swept: false, derivationIndex: { $ne: null } }).limit(10);
+  // Get token decimals
+  const decimals = Number(await token.decimals());
+
+  const pendings = await Pending.find({
+    status: "received",
+    swept: false,
+    derivationIndex: { $ne: null }
+  }).limit(20);
+
+  if (!pendings.length) {
+    console.log("No pending sweep transactions.");
+    process.exit(0);
+  }
 
   for (const p of pendings) {
     try {
       const idx = p.derivationIndex;
+
+      // HD Wallet derive child address
       const root = HDNodeWallet.fromPhrase(process.env.HD_MNEMONIC);
-      const child = root.derivePath(`${process.env.HD_DERIVATION_BASE || "m/44'/60'/0'/0"}/${idx}`);
+      const basePath = process.env.HD_DERIVATION_BASE || "m/44'/60'/0'/0";
+      const child = root.derivePath(`${basePath}/${idx}`);
 
-      // Need signer with private key
       const signer = child.connect(provider);
-      const usdtWithSigner = usdt.connect(signer);
+      const tokenWithSigner = token.connect(signer);
 
-      // Check BNB balance for gas
-      const bnbBal = Number(ethers.formatEther(await provider.getBalance(child.address)));
-      if (bnbBal < 0.00005) {
-        console.log(`child ${child.address} has low BNB (${bnbBal}) — skipping sweep (need gas).`);
+      // Check BNB gas balance
+      const bnb = Number(
+        ethers.formatEther(await provider.getBalance(child.address))
+      );
+
+      if (bnb < 0.0005) {
+        console.log(`⛔ Not enough BNB for gas at ${child.address} — has ${bnb}`);
         continue;
       }
 
-      const amountUnits = ethers.parseUnits(String(p.amount), 18);
-      const tx = await usdtWithSigner.transfer(master, amountUnits, {
-        // optional gasLimit/gasPrice tuning
-      });
-      console.log("sweep tx sent:", tx.hash);
-      const receipt = await tx.wait(2); // wait 2 confs
+      // Convert deposit amount to token units
+      const units = ethers.parseUnits(String(p.amount), decimals);
+
+      // Check token balance
+      const bal = await token.balanceOf(child.address);
+
+      if (bal < units) {
+        console.log(`⚠️ Token balance insufficient in ${child.address}`);
+        continue;
+      }
+
+      console.log(`🔄 Sweeping ${p.amount} BSC-USD → ${master}`);
+
+      const tx = await tokenWithSigner.transfer(master, units);
+      console.log("➡️ Sweep Tx sent:", tx.hash);
+
+      const receipt = await tx.wait(2);
+
+      // Update DB
       p.swept = true;
       p.sweepTxHash = receipt.transactionHash;
+      p.status = "completed";
       await p.save();
-      console.log("swept", p.ref, "->", receipt.transactionHash);
+
+      console.log(`✅ Swept ${p.ref} → ${receipt.transactionHash}`);
+
     } catch (err) {
-      console.error("sweep error for", p.ref, err?.message || err);
+      console.error("❌ Sweep error for", p.ref, ":", err?.message || err);
     }
   }
 
