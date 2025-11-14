@@ -1,7 +1,7 @@
  
 import React, { useEffect, useState, useMemo } from "react";
 import { useNavigate } from "react-router-dom";
-import api from "../api/axios";
+import api from "../../api/userAxios";
 import TopBar from "../components/TopBar";
  import BottomNav from "../components/BottomNav";
  import DashboardCard from "../components/DashboardCard";

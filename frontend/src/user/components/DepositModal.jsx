@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import api from "../api/axios";            // ✅ your axios instance with interceptors
+import api from "../../api/userAxios";
 import { QRCodeCanvas } from "qrcode.react";
 
 export default function DepositWizardModal({ isOpen, onClose, onDepositSuccess }) {

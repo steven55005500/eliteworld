@@ -1,7 +1,7 @@
 // src/pages/IncomeHistory.jsx
 import React, { useEffect, useState } from "react";
 import { ArrowLeft, CheckCircle2 } from "lucide-react";
-import api from "../api/axios"; // use shared axios instance (attaches token + refresh)
+import api from "../../api/userAxios";
 
 const IncomeHistory = () => {
   const [history, setHistory] = useState([]);

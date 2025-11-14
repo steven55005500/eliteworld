@@ -1,7 +1,7 @@
 // src/pages/Withdraw.jsx
 import React, { useState, useEffect } from "react";
 import { useLocation } from "react-router-dom";
-import api from "../api/axios"; // shared axios instance with token + refresh handling
+import api from "../../api/userAxios";
 import bnbLogo from "../assets/usdt.png";
 
 const Withdraw = () => {

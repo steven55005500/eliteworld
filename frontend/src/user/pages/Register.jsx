@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
-import api from "../api/axios";
+import api from "../../api/userAxios";
 
 export default function Register() {
   const [form, setForm] = useState({

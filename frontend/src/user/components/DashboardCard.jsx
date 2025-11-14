@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from "react";
-import api from "../api/axios";           // ⬅️ use the configured axios instance
+import api from "../../api/userAxios";
 import DepositModal from "./DepositModal";
 import { FileText } from "lucide-react";
 
