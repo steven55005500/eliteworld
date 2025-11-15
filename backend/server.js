@@ -47,48 +47,64 @@ app.use(
 console.log("CORS origins from env:", parsedCorsFromEnv);
 
 /**
- * acceptVercelPreview(origin)
- * - Allows Vercel preview subdomains for your project (e.g. eliteworld-xxxxx.vercel.app)
- * - Allows explicit production vercel domain and localhost dev
- *
- * NOTE: This is intentionally conservative: it only allows vercel hostnames that
- * start with "eliteworld" and end with ".vercel.app". Remove or tighten this
- * if you want only fully-explicit origins from env variables.
+ * Build a normalized set of allowed hostnames from the env entries.
+ * Accept Vercel preview hosts that start with "eliteworld" and end with ".vercel.app"
+ * Allow localhost / 127.0.0.1
  */
-const acceptVercelPreview = (origin) => {
-  if (!origin) return false;
+
+const allowedHostnames = new Set(parsedCorsFromEnv.map(o => {
+  // normalize entries: if user provided a full origin (https://...), extract hostname;
+  // otherwise fallback to raw string with protocol stripped.
   try {
-    const u = new URL(origin);
-    const host = u.hostname.toLowerCase();
-    // allow all vercel.app subdomains for this project (temporary)
-    if (host.endsWith(".vercel.app") && host.includes("eliteworld")) return true;
-    if (host === "localhost" || host === "127.0.0.1") return true;
-  } catch (e) { return false; }
-  return false;
+    return new URL(o).hostname;
+  } catch {
+    return o.replace(/^https?:\/\//, "").replace(/\/$/, "");
+  }
+}));
+
+console.log("Allowed hostnames (normalized):", Array.from(allowedHostnames));
+
+const isVercelPreviewHost = (hostname) => {
+  // conservative: require 'eliteworld' prefix somewhere in the host and .vercel.app suffix
+  if (!hostname) return false;
+  const lower = hostname.toLowerCase();
+  return lower.endsWith(".vercel.app") && lower.includes("eliteworld");
 };
 
 const corsOptions = {
   origin: (origin, cb) => {
-    // allow server-to-server / CLI (no origin header)
+    // server-to-server / CLI (no Origin header) -> allow
     if (!origin) {
-      console.log("[CORS] No Origin (server/CLI) - allowed");
+      console.log("[CORS] No origin header detected (server/cli) -> allow");
       return cb(null, true);
     }
 
-    // exact match from env
-    if (parsedCorsFromEnv.includes(origin)) {
-      console.log("[CORS] Origin allowed (env):", origin);
+    // parse origin to get hostname
+    let hostname;
+    try {
+      hostname = new URL(origin).hostname;
+    } catch (e) {
+      console.warn("[CORS] Malformed origin received:", origin);
+      // Deny but don't pass an error object so the cors middleware responds cleanly
+      return cb(null, false);
+    }
+
+    // exact hostname match from env
+    if (allowedHostnames.has(hostname)) {
+      console.log("[CORS] Allowed origin (env):", origin);
       return cb(null, true);
     }
 
-    // allow vercel preview pattern / localhost
-    if (acceptVercelPreview(origin)) {
-      console.log("[CORS] Origin allowed (preview/localhost):", origin);
+    // allow vercel preview pattern or localhost
+    if (isVercelPreviewHost(hostname) || hostname === "localhost" || hostname === "127.0.0.1") {
+      console.log("[CORS] Allowed origin (vercel-preview/localhost):", origin);
       return cb(null, true);
     }
 
-    console.warn("❌ CORS BLOCKED:", origin);
-    return cb(new Error("CORS blocked"));
+    console.warn("[CORS] Blocked origin:", origin);
+    // Deny the origin (cb(null, false)) rather than passing an Error, so the middleware
+    // can respond to preflight cleanly and the browser gets the expected behavior.
+    return cb(null, false);
   },
   credentials: true,
   methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
@@ -96,17 +112,16 @@ const corsOptions = {
   optionsSuccessStatus: 204,
 };
 
+// debug middleware for preflight appearance in logs
 app.use((req, res, next) => {
-  // Helpful debug for seeing preflight exercise in logs
   if (req.method === "OPTIONS") {
     console.log(`[CORS DEBUG] Preflight ${req.method} ${req.originalUrl} from origin=${req.headers.origin || "none"}`);
   }
   next();
 });
 
+// apply CORS
 app.use(cors(corsOptions));
-// NOTE: explicit app.options("*", ...) removed to avoid path-to-regexp error.
-// cors middleware via app.use(cors(...)) will handle OPTIONS preflight automatically.
 
 /* -------------------- Body + Cookies -------------------- */
 app.use(cookieParser());
@@ -176,7 +191,8 @@ try {
 app.use((err, req, res, next) => {
   console.error("Middleware Error:", err?.message || err);
   if (String(err).toLowerCase().includes("cors")) {
-    // send understandable error to client while logging full error server-side
+    // If a middleware passed a CORS-related Error object, send 403 with friendly message.
+    // Note: with the cb(null, false) approach above we should not hit this for origin denials.
     return res.status(403).json({ message: "CORS blocked" });
   }
   return res.status(500).json({ message: "Server error" });
