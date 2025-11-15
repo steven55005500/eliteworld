@@ -1,20 +1,20 @@
 // bsc_scanner.js
-// Usage: cd backend && node scripts/bsc_scanner.js
-// Requires: ethers, mongoose (same versions as backend). Run from project root so requires('../models/...') works.
+// Usage: run from repo root (Railway runs from /app): node scripts/bsc_scanner.js
+// Requires: ethers, mongoose. Assumes models are at ../models/* relative to this file.
 
 const { ethers } = require("ethers");
 const mongoose = require("mongoose");
 const path = require("path");
 
-// Adjust these if your project layout is different
+// Project root and env
 const PROJECT_ROOT = path.resolve(__dirname, ".."); // backend/
-require("dotenv").config({ path: path.join(PROJECT_ROOT, "..", ".env") }); // tries project-root/.env
+require("dotenv").config({ path: path.join(PROJECT_ROOT, "..", ".env") });
 
-// Import project models & utils (adjust paths if needed)
+// Import models & utils
 const Pending = require("../models/Pending");
 const User = require("../models/User");
 const Deposit = require("../models/Deposit");
-const { settleUserLots, makeNewLotForDeposit, lotView } = require("../utils/roiLots");
+const { settleUserLots, makeNewLotForDeposit } = require("../utils/roiLots");
 const { payReferralOnDeposit } = require("../utils/referralIncome");
 
 // Config
@@ -24,9 +24,6 @@ const DEPOSIT_ADDR = (process.env.DEPOSIT_ADDRESS || "").toLowerCase();
 const TOKEN_CONTRACT = process.env.TOKEN_CONTRACT || null;
 const POLL_INTERVAL = Number(process.env.SCAN_POLL_INTERVAL_SEC || 12) * 1000;
 const CONFIRMATIONS = Number(process.env.CONFIRMATIONS || 1);
-
-// helper
-const toBN = (n) => BigInt(n);
 
 // Connect to MongoDB
 async function connectMongo() {
@@ -38,7 +35,7 @@ async function connectMongo() {
   console.log("Mongo connected");
 }
 
-// derive token decimals/resolver
+// Token init
 let tokenDecimals = 18;
 let tokenIface = null;
 async function initToken() {
@@ -60,23 +57,20 @@ async function initToken() {
   }
 }
 
-// track last checked block
+// Track last checked block
 let lastCheckedBlock = 0n;
-
 async function initLastBlock() {
   const bn = await provider.getBlockNumber();
-  lastCheckedBlock = BigInt(bn) - BigInt(1 + CONFIRMATIONS); // start a little behind
+  lastCheckedBlock = BigInt(bn) - BigInt(1 + CONFIRMATIONS);
   if (lastCheckedBlock < 0n) lastCheckedBlock = 0n;
   console.log("Starting scan at block", String(lastCheckedBlock));
 }
 
-// Utility: find matching pending (native)
-// Improved: tolerates small rounding, accepts on-chain value >= expected, ensures pending created before block and not expired
+// Matching helpers (native & token) — tolerant and checks createdAt
 async function findMatchingPendingNative(toAddress, valueWei, blockTimestamp) {
-  const valueEth = Number(ethers.formatUnits(valueWei, 18)); // e.g., 0.1
+  const valueEth = Number(ethers.formatUnits(valueWei, 18));
   const tol = 1e-6;
 
-  // Only consider pendings that are pending and not expired
   const candidates = await Pending.find({
     address: toAddress,
     status: "pending",
@@ -84,13 +78,9 @@ async function findMatchingPendingNative(toAddress, valueWei, blockTimestamp) {
   }).sort({ createdAt: 1 });
 
   for (const p of candidates) {
-    // ensure pending was created before this block (blockTimestamp is seconds)
     const createdAtSec = Math.floor(new Date(p.createdAt).getTime() / 1000);
     if (createdAtSec > Number(blockTimestamp)) continue;
-
     const amt = Number(p.amount || 0);
-
-    // Accept if on-chain value >= expected (small tolerance), and not wildly different
     if ((valueEth + tol) >= amt && Math.abs(valueEth - amt) <= Math.max(1e-3, amt * 0.005)) {
       return p;
     }
@@ -98,7 +88,6 @@ async function findMatchingPendingNative(toAddress, valueWei, blockTimestamp) {
   return null;
 }
 
-// Utility: find matching pending for token (same improvements)
 async function findMatchingPendingToken(toAddress, rawValue, blockTimestamp) {
   const valueToken = Number(ethers.formatUnits(rawValue, tokenDecimals));
   const tol = 1e-6;
@@ -112,7 +101,6 @@ async function findMatchingPendingToken(toAddress, rawValue, blockTimestamp) {
   for (const p of candidates) {
     const createdAtSec = Math.floor(new Date(p.createdAt).getTime() / 1000);
     if (createdAtSec > Number(blockTimestamp)) continue;
-
     const amt = Number(p.amount || 0);
     if ((valueToken + tol) >= amt && Math.abs(valueToken - amt) <= Math.max(1e-3, amt * 0.005)) {
       return p;
@@ -121,11 +109,9 @@ async function findMatchingPendingToken(toAddress, rawValue, blockTimestamp) {
   return null;
 }
 
-// Finalize deposit internally (mirrors /finalize route)
-// Defensive: reload pending doc, ensure state, mark received atomically-ish, then proceed
+// Finalize pending (defensive)
 async function finalizePending(pending, txHash) {
   try {
-    // Reload the latest pending doc to avoid races
     const latest = await Pending.findById(pending._id);
     if (!latest) {
       console.warn("Pending disappeared:", pending._id);
@@ -136,23 +122,22 @@ async function finalizePending(pending, txHash) {
       return;
     }
 
-    // If not already set to received, set it
     if (latest.status === "pending") {
       latest.status = "received";
       latest.txHash = txHash;
       await latest.save();
     }
 
-    // proceed using latest
-    pending = latest;
-    console.log("Finalizing pending:", pending.ref, "for user", pending.userId);
+    const p = latest;
+    console.log("Finalizing pending:", p.ref, "for user", p.userId);
 
-    const user = await User.findOne({ userId: pending.userId });
+    const user = await User.findOne({ userId: p.userId });
     if (!user) {
-      console.warn("User not found for pending", pending._id);
+      console.warn("User not found for pending", p._id);
       return;
     }
-    const num = Number(pending.amount);
+
+    const num = Number(p.amount);
     const preTP = Number(user.tradePower || 0);
     const priorDeposits = await Deposit.countDocuments({ userId: user.userId });
     const preSettle = await settleUserLots(user);
@@ -160,7 +145,7 @@ async function finalizePending(pending, txHash) {
     await Deposit.create({
       userId: user.userId,
       amount: Math.round((num || 0) * 1e4) / 1e4,
-      network: pending.network || "BSC/BEP20",
+      network: p.network || "BSC/BEP20",
       txHash,
     });
 
@@ -170,42 +155,68 @@ async function finalizePending(pending, txHash) {
     makeNewLotForDeposit(user, num, { baseTP: preTP });
 
     await user.save();
-    await Pending.deleteOne({ _id: pending._id });
+    await Pending.deleteOne({ _id: p._id });
 
-    console.log("Finalize done for", pending.ref);
+    console.log("Finalize done for", p.ref);
   } catch (e) {
     console.error("finalizePending error:", e);
   }
 }
 
-// Main scanning loop
+// Main scan loop — uses eth_getBlockByNumber to get full txs; falls back if needed
 async function scanLoop() {
   try {
     const latest = BigInt(await provider.getBlockNumber());
     const toCheckUntil = latest - BigInt(CONFIRMATIONS);
-    if (toCheckUntil <= lastCheckedBlock) {
-      // nothing new
-      return;
-    }
+    if (toCheckUntil <= lastCheckedBlock) return;
 
-    // iterate blocks from lastCheckedBlock+1 to toCheckUntil
     for (let b = lastCheckedBlock + 1n; b <= toCheckUntil; b++) {
       const blockNum = Number(b);
-      const block = await provider.getBlockWithTransactions(blockNum);
-      if (!block) continue;
-      console.log("Scanning block", blockNum, "txs:", block.transactions.length);
 
-      // 1) native txs: check tx.to == DEPOSIT_ADDR
-      for (const tx of block.transactions) {
+      // Try RPC method to get block with full transactions
+      let block = null;
+      try {
+        const hex = "0x" + blockNum.toString(16);
+        block = await provider.send("eth_getBlockByNumber", [hex, true]); // full txs
+      } catch (err) {
+        console.warn("eth_getBlockByNumber failed for", blockNum, err?.message || err);
+        try {
+          const bobj = await provider.getBlock(blockNum);
+          if (bobj && Array.isArray(bobj.transactions)) {
+            // provider returned tx hashes only: set empty tx list (we rely on logs for token scanning)
+            block = { number: bobj.number, timestamp: bobj.timestamp, transactions: [] };
+          } else {
+            block = null;
+          }
+        } catch (e2) {
+          console.warn("Fallback getBlock failed for", blockNum, e2?.message || e2);
+          block = null;
+        }
+      }
+
+      if (!block) continue;
+
+      console.log("Scanning block", blockNum, "txs:", (block.transactions || []).length);
+
+      // 1) native txs: when eth_getBlockByNumber returned full tx objects
+      for (const tx of (block.transactions || [])) {
         try {
           if (!tx.to) continue;
           if (tx.to.toLowerCase() === DEPOSIT_ADDR) {
-            const valueWei = BigInt(tx.value || 0n);
+            // Normalize value - tx.value may be hex string or numeric
+            let rawValue = tx.value ?? tx?.amount ?? "0x0";
+            let valueWei = 0n;
+            if (typeof rawValue === "string" && rawValue.startsWith("0x")) {
+              valueWei = BigInt(rawValue);
+            } else {
+              // numeric string or number
+              valueWei = BigInt(String(rawValue));
+            }
+
             if (valueWei > 0n) {
               const pending = await findMatchingPendingNative(DEPOSIT_ADDR, valueWei, block.timestamp);
               if (pending) {
                 console.log("Found matching native pending:", pending.ref, "tx:", tx.hash);
-                // update pending and finalize
                 pending.status = "received";
                 pending.txHash = tx.hash;
                 await pending.save();
@@ -220,7 +231,7 @@ async function scanLoop() {
         }
       }
 
-      // 2) token transfers (if TOKEN_CONTRACT configured) -- check logs in block
+      // 2) token Transfer logs (independent of eth_getBlockByNumber)
       if (TOKEN_CONTRACT) {
         try {
           const transferTopic = ethers.id("Transfer(address,address,uint256)");
@@ -232,7 +243,6 @@ async function scanLoop() {
           });
           for (const log of logs) {
             try {
-              // log.data is hex encoded amount
               const raw = BigInt(log.data);
               const pending = await findMatchingPendingToken(DEPOSIT_ADDR, raw, block.timestamp);
               if (pending) {
