@@ -201,7 +201,13 @@ async function finalizePending(pending, txHash) {
     const priorDeposits = await Deposit.countDocuments({ userId: user.userId });
     const preSettle = await settleUserLots(user);
 
-    await Deposit.create({ userId: user.userId, amount: Math.round((num || 0) * 1e4) / 1e4, network: p.network || "BSC/BEP20", txHash });
+await Deposit.create({
+  userId: user.userId,
+  ref: p.ref,                              // <<-- add this
+  amount: Math.round((num || 0) * 1e4) / 1e4,
+  network: p.network || "BSC/BEP20",
+  txHash
+});
     await payReferralOnDeposit(user, num, { priorDeposits });
 
     user.tradePower = Math.round((preTP + num) * 1e4) / 1e4;

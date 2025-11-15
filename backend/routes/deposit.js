@@ -120,21 +120,40 @@ router.post("/initiate", auth, async (req, res) => {
 
 /**
  * GET /api/deposit/status?ref=...
+ *
+ * Checks Pending first. If Pending not found, tries Deposit by ref (finalized).
+ * This prevents frontend seeing 404 after scanner finalizes and deletes Pending.
  */
 router.get("/status", auth, async (req, res) => {
   try {
     const { ref } = req.query;
     if (!ref) return res.status(400).json({ message: "ref required" });
 
+    // 1) try to find Pending for this user
     const p = await Pending.findOne({ ref, userId: req.user.userId });
-    if (!p) return res.status(404).json({ message: "Not found" });
-
-    if (p.status !== "received" && p.expiresAt < new Date()) {
-      p.status = "expired";
-      await p.save();
+    if (p) {
+      if (p.status !== "received" && p.expiresAt < new Date()) {
+        p.status = "expired";
+        await p.save();
+      }
+      return res.json({ status: p.status, txHash: p.txHash || null, source: "pending" });
     }
 
-    return res.json({ status: p.status, txHash: p.txHash });
+    // 2) not pending — try to find a finalized Deposit with same ref (some deposits earlier may not have ref, but new ones will)
+    const d = await Deposit.findOne({ ref, userId: req.user.userId }).lean();
+    if (d) {
+      return res.json({ status: "received", txHash: d.txHash || null, source: "deposit", amount: d.amount });
+    }
+
+    // 3) fallback: maybe frontend only has txHash; if provided, try to find deposit by txHash
+    if (req.query.txHash) {
+      const d2 = await Deposit.findOne({ txHash: req.query.txHash, userId: req.user.userId }).lean();
+      if (d2) {
+        return res.json({ status: "received", txHash: d2.txHash || null, source: "deposit", amount: d2.amount });
+      }
+    }
+
+    return res.status(404).json({ message: "Not found" });
   } catch (e) {
     console.error("status error:", e);
     return res.status(500).json({ message: "status failed" });
@@ -170,8 +189,10 @@ router.post("/finalize", auth, async (req, res) => {
 
     const preSettle = await settleUserLots(user);
 
+    // IMPORTANT: store ref on Deposit so frontend/backend can find deposits by ref
     await Deposit.create({
       userId: user.userId,
+      ref: pending.ref,
       amount: r4(num),
       network: pending.network,
       txHash: pending.txHash,

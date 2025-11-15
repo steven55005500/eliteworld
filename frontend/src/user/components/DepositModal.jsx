@@ -94,6 +94,20 @@ export default function DepositWizardModal({ isOpen, onClose, onDepositSuccess }
 
   const minOk = parseFloat(amount || "0") >= 0;
 
+  // Best-effort user refresh (calls your profile endpoint; adjust if your route differs)
+  const tryRefreshUser = async () => {
+    try {
+      const r = await api.get("/user/profile");
+      // optional: update localStorage or app-level state here if needed
+      // localStorage.setItem('user', JSON.stringify(r.data));
+    } catch (e) {
+      // try alternative endpoints silently if you have them
+      try {
+        await api.get("/auth/me");
+      } catch (e2) { /* ignore */ }
+    }
+  };
+
   const startPayment = async () => {
     if (!minOk) return alert("Min $0 USDT required.");
     try {
@@ -136,7 +150,25 @@ export default function DepositWizardModal({ isOpen, onClose, onDepositSuccess }
             }
           }
         } catch (err) {
-          // keep polling even on transient errors
+          // NEW: treat 404 as likely finalized (scanner deleted pending after finalize)
+          const code = err?.response?.status;
+          if (code === 404) {
+            // stop polling
+            if (pollRef.current) {
+              clearInterval(pollRef.current);
+              pollRef.current = null;
+            }
+            // treat as received: set status and invoke success refresh
+            if (isMountedRef.current) setStatus("received");
+            try {
+              // inform parent/app to refresh user state
+              if (typeof onDepositSuccess === "function") onDepositSuccess();
+              // best-effort attempt to refresh profile locally
+              await tryRefreshUser();
+            } catch (e) { /* ignore */ }
+            return;
+          }
+          // keep polling even on other transient errors
         }
       }, 5000);
     } catch (e) {
