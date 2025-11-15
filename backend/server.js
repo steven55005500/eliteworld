@@ -60,12 +60,10 @@ const acceptVercelPreview = (origin) => {
   try {
     const u = new URL(origin);
     const host = u.hostname.toLowerCase();
-    if (host === "eliteworld.vercel.app") return true;              // explicit production Vercel domain
-    if (host.endsWith(".vercel.app") && host.startsWith("eliteworld")) return true; // preview pattern
-    if (host === "localhost" || host === "127.0.0.1") return true; // local dev
-  } catch (e) {
-    return false;
-  }
+    // allow all vercel.app subdomains for this project (temporary)
+    if (host.endsWith(".vercel.app") && host.includes("eliteworld")) return true;
+    if (host === "localhost" || host === "127.0.0.1") return true;
+  } catch (e) { return false; }
   return false;
 };
 
