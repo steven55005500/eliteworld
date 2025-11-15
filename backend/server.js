@@ -1,4 +1,4 @@
-// server.js (Production + Vercel CORS)
+// server.js (Production + Vercel CORS) - updated
 require("dotenv").config({ override: true });
 
 const express = require("express");
@@ -15,9 +15,12 @@ const APP_PORT = Number((process.env.PORT || "5000").trim());
 const RAW_URI = (process.env.MONGO_URI || "mongodb://localhost:27017/eliteworld").trim();
 
 // FRONTEND from env or fallback
-const FRONTEND = (process.env.CORS_ORIGIN || "https://eliteworld.vercel.app")
-  .split(",")[0]
-  .trim();
+// support both CORS_ORIGINS (plural) and older CORS_ORIGIN (singular)
+const rawCors = (process.env.CORS_ORIGINS || process.env.CORS_ORIGIN || "https://eliteworld.vercel.app").trim();
+const parsedCorsFromEnv = rawCors
+  .split(",")
+  .map((s) => s.trim())
+  .filter(Boolean);
 
 /* -------------------- Helpers -------------------- */
 const sanitizeMongoUri = (uri) => {
@@ -43,36 +46,61 @@ app.use(
   })
 );
 
-/* -------------------- CORS (ONLY VERCEL SUPPORT) -------------------- */
-const allowedOrigins = [
-  FRONTEND,
+/* -------------------- CORS (Vercel + Preview support) -------------------- */
 
-  // Vercel Preview Deployments:
+// Build allowed origins array: env entries + explicit preview + regex patterns
+const allowedOrigins = [
+  ...parsedCorsFromEnv,
+
+  // explicit preview that was requested
+  "https://eliteworld-git-main-himesh-lohanas-projects.vercel.app",
+
+  // Vercel preview patterns (keep these to cover other preview URLs)
   /^https:\/\/eliteworld-[a-z0-9]+--himesh-lohanas-projects\.vercel\.app$/,
   /^https:\/\/eliteworld-[a-z0-9]+\.himesh-lohanas-projects\.vercel\.app$/,
   /^https:\/\/.*-himesh-lohanas-projects\.vercel\.app$/,
 
-  // Production domain
+  // production domain (ensure it's present)
   "https://eliteworld.vercel.app",
 ];
 
+// de-dup string origins (keep regexes intact)
+const stringOrigins = Array.from(new Set(allowedOrigins.filter(o => typeof o === "string")));
+const regexOrigins = allowedOrigins.filter(o => o instanceof RegExp);
+
+// Log what we're allowing (helpful in Railway logs)
+console.log("CORS list (string origins):", stringOrigins);
+console.log("CORS list (regex patterns):", regexOrigins);
+
+/* origin checker fn */
 const corsOptions = {
   origin: (origin, cb) => {
-    if (!origin) return cb(null, true); // Postman/server allowed
+    // allow non-browser requests (curl, server-to-server) that don't send origin
+    if (!origin) return cb(null, true);
 
-    const ok = allowedOrigins.some((rule) =>
-      rule instanceof RegExp ? rule.test(origin) : rule === origin
-    );
+    // exact string match
+    if (stringOrigins.includes(origin)) return cb(null, true);
 
-    if (ok) return cb(null, true);
+    // regex match
+    for (const re of regexOrigins) {
+      try {
+        if (re.test(origin)) return cb(null, true);
+      } catch (e) {
+        // ignore bad regex test
+      }
+    }
 
     console.warn("❌ CORS BLOCKED:", origin);
     return cb(new Error("CORS blocked"));
   },
   credentials: true,
+  methods: ["GET","POST","PUT","PATCH","DELETE","OPTIONS"],
+  allowedHeaders: ["Content-Type","Authorization","X-Requested-With","Accept"],
+  optionsSuccessStatus: 204,
 };
 
 app.use(cors(corsOptions));
+// ensure preflight handled for all routes
 app.options(/.*/, cors(corsOptions));
 
 /* -------------------- Body + Cookies -------------------- */
@@ -98,15 +126,13 @@ const authLimiter = rateLimit({
 console.log("NODE_ENV:", process.env.NODE_ENV);
 console.log("JWT_SECRET set:", !!process.env.JWT_SECRET);
 console.log("REFRESH_SECRET set:", !!process.env.REFRESH_SECRET);
-console.log("CORS_ORIGINS:", process.env.CORS_ORIGINS);
+console.log("CORS_ORIGINS (raw env):", rawCors);
 
 app.use("/api/auth/login", authLimiter);
 app.use("/api/auth/register", authLimiter);
 
 /* -------------------- Health (guaranteed) -------------------- */
-// Add a guaranteed API health endpoint (useful for load balancers, uptime checks, and your frontend)
 app.get("/api/health", (req, res) => {
-  // simple log so you can see health checks in Railway HTTP logs
   console.log(`Health check from: ${req.ip || req.headers['x-forwarded-for'] || 'unknown'}`);
   return res.json({
     ok: true,
@@ -116,7 +142,6 @@ app.get("/api/health", (req, res) => {
   });
 });
 
-// keep legacy /health route too (backwards compatibility)
 app.get("/health", (req, res) => res.json({ ok: true, ts: Date.now() }));
 
 /* ---------------------- Routes ---------------------- */
@@ -162,7 +187,7 @@ app.use((req, res) => {
 /* -------------------- Start -------------------- */
 (async () => {
   try {
-    console.log("Connecting Mongo:", MONGO_URI.replace(/(mongodb.*:).*@/, "$1****@"));
+    console.log("Connecting Mongo:", MONGO_URI ? MONGO_URI.replace(/(mongodb.*:).*@/, "$1****@") : "(not set)");
     await mongoose.connect(MONGO_URI, { serverSelectionTimeoutMS: 10000 });
 
     console.log("MongoDB Connected");
