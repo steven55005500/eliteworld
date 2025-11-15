@@ -6,14 +6,11 @@ const router = express.Router();
 const User = require("../models/User");
 const Deposit = require("../models/Deposit");
 const Pending = require("../models/Pending");
-const KeySeq = require("../models/KeySeq"); // ⬅️ atomic counter for HD index
+// removed HD/ethers usage for static mode
 const auth = require("../middleware/auth");
 
 const { settleUserLots, makeNewLotForDeposit, lotView } = require("../utils/roiLots");
 const { payReferralOnDeposit } = require("../utils/referralIncome");
-
-const { HDNodeWallet, ethers } = require("ethers"); // ethers v6
-const HD_BASE = process.env.HD_DERIVATION_BASE || "m/44'/60'/0'/0";
 
 const r4 = (n) => Math.round((Number(n) || 0) * 1e4) / 1e4;
 
@@ -68,6 +65,7 @@ router.post("/create", auth, async (req, res) => {
 
 /* =====================================================
  * NEW: QR FLOW  (initiate → status → finalize)
+ * Using single STATIC deposit address for all users (testing)
  * ===================================================== */
 
 /**
@@ -88,38 +86,20 @@ router.post("/initiate", auth, async (req, res) => {
     const ref = crypto.randomUUID();
     const expiresAt = new Date(Date.now() + 30 * 60 * 1000); // 30 min
 
-    let address = null;
-    let derivationIndex = null;
-
-    // Prefer HD wallet unique address; fallback to static env address if mnemonic missing
-    if (process.env.HD_MNEMONIC) {
-      // allocate atomic index
-      const seqDoc = await KeySeq.findOneAndUpdate(
-        { _id: "hd" },
-        { $inc: { seq: 1 } },
-        { upsert: true, new: true }
-      );
-      derivationIndex = seqDoc.seq;
-
-      const root = HDNodeWallet.fromPhrase(process.env.HD_MNEMONIC);
-
-      // ✅ FIXED: remove leading "m/" because ethers v6 root already starts at m
-      const cleanBase = (HD_BASE || "").replace(/^m\//i, "");
-      const child = root.derivePath(`${cleanBase}/${derivationIndex}`);
-
-      address = (child.address || "").toLowerCase();
-    } else {
-      // static fallback mode
-      address = (process.env.DEPOSIT_ADDRESS || "").toLowerCase();
-      if (!address) return res.status(500).json({ message: "Deposit address not configured" });
+    // STATIC deposit address mode: use DEPOSIT_ADDRESS (or MASTER_SWEEP_ADDRESS) from env
+    let address = (process.env.DEPOSIT_ADDRESS || process.env.MASTER_SWEEP_ADDRESS || "").toLowerCase();
+    if (!address) {
+      console.error("Deposit initiate: static DEPOSIT_ADDRESS / MASTER_SWEEP_ADDRESS not configured");
+      return res.status(500).json({ message: "Deposit address not configured" });
     }
 
+    // Save a pending record (derivationIndex left null for static mode)
     await Pending.create({
       ref,
       userId: user.userId,
       amount: r4(amount),
       address,
-      derivationIndex, // null in static mode
+      derivationIndex: null,
       network: "BSC/BEP20",
       status: "pending",
       expiresAt,
