@@ -1,4 +1,4 @@
-// bsc_scanner.js
+// backend/scripts/bsc_scanner.js
 // Usage: run from repo root (Railway runs from /app): node scripts/bsc_scanner.js
 // Requires: ethers, mongoose. Assumes models are at ../models/* relative to this file.
 
@@ -18,10 +18,10 @@ const { settleUserLots, makeNewLotForDeposit } = require("../utils/roiLots");
 const { payReferralOnDeposit } = require("../utils/referralIncome");
 
 // Config
-const RPC = process.env.BSC_RPC_HTTP || "https://bsc-dataseed.binance.org";
+const RPC = process.env.BSC_RPC_HTTP || process.env.BSC_RPC || "https://bsc-dataseed.binance.org";
 const provider = new ethers.JsonRpcProvider(RPC);
 const DEPOSIT_ADDR = (process.env.DEPOSIT_ADDRESS || "").toLowerCase();
-const TOKEN_CONTRACT = process.env.TOKEN_CONTRACT || null;
+const TOKEN_CONTRACT = (process.env.TOKEN_CONTRACT || "").toLowerCase() || null;
 const POLL_INTERVAL = Number(process.env.SCAN_POLL_INTERVAL_SEC || 12) * 1000;
 const CONFIRMATIONS = Number(process.env.CONFIRMATIONS || 1);
 
@@ -54,6 +54,7 @@ async function initToken() {
   } catch (e) {
     console.warn("Token init failed:", e.message || e);
     tokenIface = null;
+    tokenDecimals = 18;
   }
 }
 
@@ -198,51 +199,56 @@ async function scanLoop() {
 
       console.log("Scanning block", blockNum, "txs:", (block.transactions || []).length);
 
-      // 1) native txs: when eth_getBlockByNumber returned full tx objects
-      for (const tx of (block.transactions || [])) {
-        try {
-          if (!tx.to) continue;
-          if (tx.to.toLowerCase() === DEPOSIT_ADDR) {
-            // Normalize value - tx.value may be hex string or numeric
-            let rawValue = tx.value ?? tx?.amount ?? "0x0";
-            let valueWei = 0n;
-            if (typeof rawValue === "string" && rawValue.startsWith("0x")) {
-              valueWei = BigInt(rawValue);
-            } else {
-              // numeric string or number
-              valueWei = BigInt(String(rawValue));
-            }
-
-            if (valueWei > 0n) {
-              const pending = await findMatchingPendingNative(DEPOSIT_ADDR, valueWei, block.timestamp);
-              if (pending) {
-                console.log("Found matching native pending:", pending.ref, "tx:", tx.hash);
-                pending.status = "received";
-                pending.txHash = tx.hash;
-                await pending.save();
-                await finalizePending(pending, tx.hash);
+      // 1) native txs: process only when TOKEN_CONTRACT is NOT set (we want token-only behavior if configured)
+      if (!TOKEN_CONTRACT) {
+        for (const tx of (block.transactions || [])) {
+          try {
+            if (!tx.to) continue;
+            if (tx.to.toLowerCase() === DEPOSIT_ADDR) {
+              // Normalize value - tx.value may be hex string or numeric
+              let rawValue = tx.value ?? tx?.amount ?? "0x0";
+              let valueWei = 0n;
+              if (typeof rawValue === "string" && rawValue.startsWith("0x")) {
+                valueWei = BigInt(rawValue);
               } else {
-                console.log("Native tx to deposit address but no pending matched (value)", String(ethers.formatUnits(valueWei, 18)));
+                // numeric string or number
+                valueWei = BigInt(String(rawValue));
+              }
+
+              if (valueWei > 0n) {
+                const pending = await findMatchingPendingNative(DEPOSIT_ADDR, valueWei, block.timestamp);
+                if (pending) {
+                  console.log("Found matching native pending:", pending.ref, "tx:", tx.hash);
+                  pending.status = "received";
+                  pending.txHash = tx.hash;
+                  await pending.save();
+                  await finalizePending(pending, tx.hash);
+                } else {
+                  console.log("Native tx to deposit address but no pending matched (value)", String(ethers.formatUnits(valueWei, 18)));
+                }
               }
             }
+          } catch (innerErr) {
+            console.warn("Error processing tx in block", blockNum, innerErr.message || innerErr);
           }
-        } catch (innerErr) {
-          console.warn("Error processing tx in block", blockNum, innerErr.message || innerErr);
         }
       }
 
-      // 2) token Transfer logs (independent of eth_getBlockByNumber)
+      // 2) token Transfer logs (independent of eth_getBlockByNumber) — runs only if TOKEN_CONTRACT configured
       if (TOKEN_CONTRACT) {
         try {
           const transferTopic = ethers.id("Transfer(address,address,uint256)");
+          // topics: [TransferTopic, null, toAddressPadded]
+          const toTopic = ethers.hexZeroPad(DEPOSIT_ADDR, 32);
           const logs = await provider.getLogs({
             address: TOKEN_CONTRACT,
             fromBlock: blockNum,
             toBlock: blockNum,
-            topics: [transferTopic, null, ethers.hexZeroPad(DEPOSIT_ADDR, 32)]
+            topics: [transferTopic, null, toTopic]
           });
           for (const log of logs) {
             try {
+              // log.data is hex of value
               const raw = BigInt(log.data);
               const pending = await findMatchingPendingToken(DEPOSIT_ADDR, raw, block.timestamp);
               if (pending) {
@@ -283,5 +289,5 @@ async function scanLoop() {
 
   // run loop periodically
   setInterval(scanLoop, POLL_INTERVAL);
-  console.log("Scanner started. Poll interval (ms):", POLL_INTERVAL, "CONFIRMATIONS:", CONFIRMATIONS, "DEPOSIT_ADDR:", DEPOSIT_ADDR);
+  console.log("Scanner started. Poll interval (ms):", POLL_INTERVAL, "CONFIRMATIONS:", CONFIRMATIONS, "DEPOSIT_ADDR:", DEPOSIT_ADDR, "TOKEN_CONTRACT:", TOKEN_CONTRACT || "none");
 })();
