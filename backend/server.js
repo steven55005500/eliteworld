@@ -1,4 +1,4 @@
-// server.js (Production-ready with secure CORS)
+// server.js (Production + Vercel CORS)
 require("dotenv").config({ override: true });
 
 const express = require("express");
@@ -14,9 +14,10 @@ const app = express();
 const APP_PORT = Number((process.env.PORT || "5000").trim());
 const RAW_URI = (process.env.MONGO_URI || "mongodb://localhost:27017/eliteworld").trim();
 
-// Read CORS origins from env (CORS_ORIGINS comma-separated) or fallback
-const rawCors = (process.env.CORS_ORIGINS || process.env.CORS_ORIGIN || "https://eliteworld.vercel.app").trim();
-const parsedCorsFromEnv = rawCors.split(",").map(s => s.trim()).filter(Boolean);
+// FRONTEND from env or fallback
+const FRONTEND = (process.env.CORS_ORIGIN || "https://eliteworld.vercel.app")
+  .split(",")[0]
+  .trim();
 
 /* -------------------- Helpers -------------------- */
 const sanitizeMongoUri = (uri) => {
@@ -42,23 +43,37 @@ app.use(
   })
 );
 
-/* -------------------- CORS -------------------- */
-// Use origins from CORS_ORIGINS env; allow non-browser requests when origin absent
-console.log("CORS origins from env:", parsedCorsFromEnv);
+/* -------------------- CORS (ONLY VERCEL SUPPORT) -------------------- */
+const allowedOrigins = [
+  FRONTEND,
+
+  // Vercel Preview Deployments:
+  /^https:\/\/eliteworld-[a-z0-9]+--himesh-lohanas-projects\.vercel\.app$/,
+  /^https:\/\/eliteworld-[a-z0-9]+\.himesh-lohanas-projects\.vercel\.app$/,
+  /^https:\/\/.*-himesh-lohanas-projects\.vercel\.app$/,
+
+  // Production domain
+  "https://eliteworld.vercel.app",
+];
+
 const corsOptions = {
   origin: (origin, cb) => {
-    if (!origin) return cb(null, true); // allow server-to-server, curl, etc.
-    if (parsedCorsFromEnv.includes(origin)) return cb(null, true);
+    if (!origin) return cb(null, true); // Postman/server allowed
+
+    const ok = allowedOrigins.some((rule) =>
+      rule instanceof RegExp ? rule.test(origin) : rule === origin
+    );
+
+    if (ok) return cb(null, true);
+
     console.warn("❌ CORS BLOCKED:", origin);
     return cb(new Error("CORS blocked"));
   },
   credentials: true,
-  methods: ["GET","POST","PUT","PATCH","DELETE","OPTIONS"],
-  allowedHeaders: ["Content-Type","Authorization","X-Requested-With","Accept"],
-  optionsSuccessStatus: 204,
 };
+
 app.use(cors(corsOptions));
-app.options("*", cors(corsOptions));
+app.options(/.*/, cors(corsOptions));
 
 /* -------------------- Body + Cookies -------------------- */
 app.use(cookieParser());
@@ -83,13 +98,15 @@ const authLimiter = rateLimit({
 console.log("NODE_ENV:", process.env.NODE_ENV);
 console.log("JWT_SECRET set:", !!process.env.JWT_SECRET);
 console.log("REFRESH_SECRET set:", !!process.env.REFRESH_SECRET);
-console.log("CORS_ORIGINS (raw env):", rawCors);
+console.log("CORS_ORIGINS:", process.env.CORS_ORIGINS);
 
 app.use("/api/auth/login", authLimiter);
 app.use("/api/auth/register", authLimiter);
 
-/* -------------------- Health -------------------- */
+/* -------------------- Health (guaranteed) -------------------- */
+// Add a guaranteed API health endpoint (useful for load balancers, uptime checks, and your frontend)
 app.get("/api/health", (req, res) => {
+  // simple log so you can see health checks in Railway HTTP logs
   console.log(`Health check from: ${req.ip || req.headers['x-forwarded-for'] || 'unknown'}`);
   return res.json({
     ok: true,
@@ -98,6 +115,8 @@ app.get("/api/health", (req, res) => {
     service: "eliteworld",
   });
 });
+
+// keep legacy /health route too (backwards compatibility)
 app.get("/health", (req, res) => res.json({ ok: true, ts: Date.now() }));
 
 /* ---------------------- Routes ---------------------- */
@@ -127,9 +146,11 @@ try {
 /* -------------------- Errors -------------------- */
 app.use((err, req, res, next) => {
   console.error("Middleware Error:", err?.message || err);
+
   if (String(err).toLowerCase().includes("cors")) {
     return res.status(403).json({ message: "CORS blocked" });
   }
+
   return res.status(500).json({ message: "Server error" });
 });
 
@@ -141,10 +162,13 @@ app.use((req, res) => {
 /* -------------------- Start -------------------- */
 (async () => {
   try {
-    console.log("Connecting Mongo:", MONGO_URI ? MONGO_URI.replace(/(mongodb.*:).*@/, "$1****@") : "(not set)");
+    console.log("Connecting Mongo:", MONGO_URI.replace(/(mongodb.*:).*@/, "$1****@"));
     await mongoose.connect(MONGO_URI, { serverSelectionTimeoutMS: 10000 });
+
     console.log("MongoDB Connected");
-    app.listen(APP_PORT, () => console.log(`🚀 Server running on port ${APP_PORT}`));
+    app.listen(APP_PORT, () =>
+      console.log(`🚀 Server running on port ${APP_PORT}`)
+    );
   } catch (err) {
     console.error("Mongo Error:", err?.message || err);
     process.exit(1);
