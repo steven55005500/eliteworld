@@ -71,22 +71,21 @@ const acceptVercelPreview = (origin) => {
 
 const corsOptions = {
   origin: (origin, cb) => {
-    // allow server-to-server / curl (no origin header)
+    // allow server-to-server / CLI (no origin header)
     if (!origin) {
-      // log for visibility in server logs
-      console.debug("[CORS] No Origin (server or CLI request) - allowed");
+      console.log("[CORS] No Origin (server/CLI) - allowed");
       return cb(null, true);
     }
 
     // exact match from env
     if (parsedCorsFromEnv.includes(origin)) {
-      console.debug("[CORS] Origin allowed (env):", origin);
+      console.log("[CORS] Origin allowed (env):", origin);
       return cb(null, true);
     }
 
     // allow vercel preview pattern / localhost
     if (acceptVercelPreview(origin)) {
-      console.debug("[CORS] Origin allowed (preview/localhost):", origin);
+      console.log("[CORS] Origin allowed (preview/localhost):", origin);
       return cb(null, true);
     }
 
@@ -102,14 +101,14 @@ const corsOptions = {
 app.use((req, res, next) => {
   // Helpful debug for seeing preflight exercise in logs
   if (req.method === "OPTIONS") {
-    console.debug(`[CORS DEBUG] Preflight ${req.method} ${req.originalUrl} from origin=${req.headers.origin || "none"}`);
+    console.log(`[CORS DEBUG] Preflight ${req.method} ${req.originalUrl} from origin=${req.headers.origin || "none"}`);
   }
   next();
 });
 
 app.use(cors(corsOptions));
-// ensure preflight is handled
-app.options("*", cors(corsOptions));
+// NOTE: explicit app.options("*", ...) removed to avoid path-to-regexp error.
+// cors middleware via app.use(cors(...)) will handle OPTIONS preflight automatically.
 
 /* -------------------- Body + Cookies -------------------- */
 app.use(cookieParser());
