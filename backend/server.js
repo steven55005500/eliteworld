@@ -48,75 +48,60 @@ app.use(
 
 /* -------------------- CORS (Vercel + Preview support) -------------------- */
 
-// Build allowed origins array: env entries + explicit preview + regex patterns
-/* --------- REPLACE your CORS block with this updated version --------- */
 
-// Build allowed origins array (same as you had)
+app.use(cors({ origin: true, credentials: true }));
+app.options("*", cors({ origin: true, credentials: true }));
+
+// Build allowed origins array: env entries + explicit preview + regex patterns
 const allowedOrigins = [
   ...parsedCorsFromEnv,
+
+  // explicit preview that was requested
   "https://eliteworld-git-main-himesh-lohanas-projects.vercel.app",
+
+  // Vercel preview patterns (keep these to cover other preview URLs)
   /^https:\/\/eliteworld-[a-z0-9]+--himesh-lohanas-projects\.vercel\.app$/,
   /^https:\/\/eliteworld-[a-z0-9]+\.himesh-lohanas-projects\.vercel\.app$/,
   /^https:\/\/.*-himesh-lohanas-projects\.vercel\.app$/,
+
+  // production domain (ensure it's present)
   "https://eliteworld.vercel.app",
 ];
 
+// de-dup string origins (keep regexes intact)
 const stringOrigins = Array.from(new Set(allowedOrigins.filter(o => typeof o === "string")));
 const regexOrigins = allowedOrigins.filter(o => o instanceof RegExp);
 
+// Log what we're allowing (helpful in Railway logs)
 console.log("CORS list (string origins):", stringOrigins);
 console.log("CORS list (regex patterns):", regexOrigins);
 
-// origin checker function — returns cb(null, true) for allowed, cb(null, false) for blocked
-const originAllowed = (origin) => {
-  if (!origin) return true; // server-to-server / curl
-  if (stringOrigins.includes(origin)) return true;
-  for (const re of regexOrigins) {
-    try {
-      if (re.test(origin)) return true;
-    } catch (e) { /* ignore bad regex */ }
-  }
-  return false;
-};
-
+/* origin checker fn */
 const corsOptions = {
   origin: (origin, cb) => {
-    if (originAllowed(origin)) {
-      // IMPORTANT: set Vary header so CDNs/proxies handle responses per-origin
-      return cb(null, true);
+    // allow non-browser requests (curl, server-to-server) that don't send origin
+    if (!origin) return cb(null, true);
+
+    // exact string match
+    if (stringOrigins.includes(origin)) return cb(null, true);
+
+    // regex match
+    for (const re of regexOrigins) {
+      try {
+        if (re.test(origin)) return cb(null, true);
+      } catch (e) {
+        // ignore bad regex test
+      }
     }
-    // don't throw an Error here — return false so cors middleware simply won't set CORS headers.
-    // We'll return a clean 403 for browser requests in a small middleware below.
-    return cb(null, false);
+
+    console.warn("❌ CORS BLOCKED:", origin);
+    return cb(new Error("CORS blocked"));
   },
   credentials: true,
   methods: ["GET","POST","PUT","PATCH","DELETE","OPTIONS"],
   allowedHeaders: ["Content-Type","Authorization","X-Requested-With","Accept"],
   optionsSuccessStatus: 204,
 };
-
-app.use((req, res, next) => {
-  // Ensure Vary: Origin for proper caching behavior
-  res.header("Vary", "Origin");
-  next();
-});
-
-app.use(cors(corsOptions));
-
-// Handle preflight for all routes explicitly (will use corsOptions)
-app.options("/*", cors(corsOptions), (req, res) => res.sendStatus(204));
-
-// If a browser origin was blocked, respond with 403 and tidy message (but with no CORS headers)
-// This middleware runs AFTER cors() above — it detects when origin header exists but cors didn't allow it.
-app.use((req, res, next) => {
-  const origin = req.headers.origin;
-  if (origin && !originAllowed(origin)) {
-    console.warn("❌ CORS BLOCKED (middleware):", origin);
-    return res.status(403).json({ message: "CORS blocked" });
-  }
-  return next();
-});
-
 
 app.use(cors(corsOptions));
 // ensure preflight handled for all routes
