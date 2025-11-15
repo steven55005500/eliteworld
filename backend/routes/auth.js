@@ -7,6 +7,8 @@ const auth = require("../middleware/auth");
 
 const { getROI, settleUserLots } = require("../utils/roiLots");
 
+const isProd = process.env.NODE_ENV === "production";
+
 if (!process.env.JWT_SECRET)  console.warn("⚠️ JWT_SECRET is not set.");
 if (!process.env.REFRESH_SECRET) console.warn("⚠️ REFRESH_SECRET is not set.");
 
@@ -25,17 +27,18 @@ function signRefresh(user) {
   );
 }
 function setRefreshCookie(res, token) {
-  const isProd = process.env.NODE_ENV === "production";
-  res.cookie("refresh_token", token, {
+  // Ensure cookie options match what we expect to clear later
+  const cookieOpts = {
     httpOnly: true,
     secure: isProd,
     sameSite: isProd ? "none" : "lax",
-    path: "/",                // ← change to root
+    path: "/",
     maxAge: 7 * 24 * 60 * 60 * 1000,
-  });
+  };
+
+  res.cookie("refresh_token", token, cookieOpts);
   console.log("setRefreshCookie: sent refresh_token cookie (secure=%s, path=/)", isProd);
 }
-
 
 /* -------------------- REGISTER -------------------- */
 router.post("/register", async (req, res) => {
@@ -65,6 +68,7 @@ router.post("/register", async (req, res) => {
       if (!exists) { userId = id; break; }
     }
 
+    // Optional: increase salt rounds to 12 for slightly stronger hashing (trade-off: CPU)
     const hashedPassword = await bcrypt.hash(password, 10);
 
     let referralId;
@@ -164,7 +168,13 @@ router.post("/refresh", async (req, res) => {
 
 /* -------------------- LOGOUT -------------------- */
 router.post("/logout", (req, res) => {
-  res.clearCookie("refresh_token", { path: "/api/auth" });
+  // Clear cookie at the same path and with same properties used when setting it.
+  res.clearCookie("refresh_token", {
+    path: "/",
+    httpOnly: true,
+    secure: isProd,
+    sameSite: isProd ? "none" : "lax",
+  });
   res.json({ ok: true });
 });
 
