@@ -16,163 +16,64 @@ const { settleUserLots, makeNewLotForDeposit } = require("../utils/roiLots");
 const { payReferralOnDeposit } = require("../utils/referralIncome");
 
 // Config (env)
-let RPC_LIST = (process.env.BSC_RPC_LIST || process.env.BSC_RPC || "").split(",").map(s=>s.trim()).filter(Boolean);
+const RPC_LIST = (process.env.BSC_RPC_LIST || process.env.BSC_RPC || "").split(",").map(s=>s.trim()).filter(Boolean);
 if (RPC_LIST.length === 0) RPC_LIST.push("https://bsc-dataseed.binance.org");
 
-// scanner settings (tunable via env)
 let rpcIdx = 0;
+function nextRpcIdx() { rpcIdx = (rpcIdx + 1) % RPC_LIST.length; return rpcIdx; }
+function currentRpc() { return RPC_LIST[rpcIdx % RPC_LIST.length]; }
 
-// defaults - read from env, but safer defaults
-const POLL_INTERVAL = Number(process.env.SCAN_POLL_INTERVAL_SEC || 30) * 1000; // default 30s
-const CONFIRMATIONS = Number(process.env.CONFIRMATIONS || 1);
-const MIN_GETLOGS_GAP_MS = Number(process.env.MIN_GETLOGS_GAP_MS || 200); // ms
-const MAX_LOG_BATCH = Number(process.env.MAX_LOG_BATCH || 4);
-const PROVIDER_COOLDOWN_MS = Number(process.env.PROVIDER_COOLDOWN_MS || 60_000); // 60s
-
-function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
-
-/* ---------------- provider helpers + cooldowns ---------------- */
-// map url -> cooldownUntilTimestamp
-const providerCooldowns = new Map();
-
-function removeRpc(url) {
-  const i = RPC_LIST.findIndex(u => u === url);
-  if (i !== -1) RPC_LIST.splice(i, 1);
-  if (rpcIdx >= RPC_LIST.length) rpcIdx = 0;
-}
-
-// create provider and attach the url for later identification
 function makeProvider(url) {
-  const p = new ethers.JsonRpcProvider(url);
-  // attach for easier identification in logs
-  p._rpcUrl = url;
-  return p;
+  // use HTTP provider; if you have ws url in list, ethers will accept it too
+  return new ethers.JsonRpcProvider(url);
 }
 
-// find next healthy rpc index (skips cooled providers)
-function getNextHealthyRpcIdx(startIdx = rpcIdx) {
-  if (!RPC_LIST.length) return -1;
-  const n = RPC_LIST.length;
-  for (let i = 0; i < n; i++) {
-    const idx = (startIdx + i) % n;
-    const url = RPC_LIST[idx];
-    const cooldownUntil = providerCooldowns.get(url) || 0;
-    if (Date.now() >= cooldownUntil) return idx;
-  }
-  return -1;
-}
+// scanner settings
+const DEPOSIT_ADDR = (process.env.DEPOSIT_ADDRESS || "").toLowerCase();
+const TOKEN_CONTRACT = (process.env.TOKEN_CONTRACT || "").toLowerCase() || null;
+const POLL_INTERVAL = Number(process.env.SCAN_POLL_INTERVAL_SEC || 15) * 1000;
+const CONFIRMATIONS = Number(process.env.CONFIRMATIONS || 1);
 
-function currentRpc() {
-  const idx = getNextHealthyRpcIdx(rpcIdx);
-  if (idx === -1) return null;
-  rpcIdx = idx;
-  return RPC_LIST[rpcIdx];
-}
+// throttle / retry settings
+const MIN_GETLOGS_GAP_MS = Number(process.env.MIN_GETLOGS_GAP_MS || 40);
+const MAX_LOG_BATCH = Number(process.env.MAX_LOG_BATCH || 8);
 
-function nextRpcIdx() {
-  const nextStart = (rpcIdx + 1) % Math.max(1, RPC_LIST.length);
-  const idx = getNextHealthyRpcIdx(nextStart);
-  if (idx === -1) return rpcIdx; // no change
-  rpcIdx = idx;
-  return rpcIdx;
-}
+// helper sleep
+const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 
-/* ---------- probe and prune at startup to remove unauthorized endpoints ---------- */
-async function probeAndPruneRpcs() {
-  if (!RPC_LIST.length) return;
-  console.log("Probing RPC endpoints for authorization...");
-  for (let i = 0; i < RPC_LIST.length; ) {
-    const url = RPC_LIST[i];
-    const provider = makeProvider(url);
-    try {
-      // quick probe with timeout
-      await Promise.race([
-        provider.getNetwork(),
-        new Promise((_, rej) => setTimeout(() => rej(new Error("probe-timeout")), 2500))
-      ]);
-      console.log("RPC ok:", url);
-      i++;
-    } catch (err) {
-      const m = String(err?.message || err).toLowerCase();
-      if (m.includes("unauthorized") || m.includes("authentication")) {
-        console.warn("Probe: unauthorized RPC removed:", url);
-        RPC_LIST.splice(i, 1); // remove and don't increment index
-      } else {
-        console.warn("Probe: rpc probe failed (kept):", url, m);
-        i++;
-      }
-    }
-  }
-  if (RPC_LIST.length === 0) {
-    console.error("All configured RPC endpoints are invalid/unauthorized. Please update RPC_LIST with valid endpoints (include API keys where required). Exiting.");
-    process.exit(1);
-  }
-  console.log("RPCs after probe:", RPC_LIST);
-}
-
-/* ---------------- resilient executor that rotates providers on failures ---------------- */
+// resilient executor that rotates providers on failures
 async function tryWithRotation(fn, opts = {}) {
-  const tries = Math.max(1, Math.min(Math.max(1, RPC_LIST.length), opts.maxTries || RPC_LIST.length));
+  const tries = Math.max(1, Math.min(RPC_LIST.length, opts.maxTries || RPC_LIST.length));
   let lastErr;
   for (let i = 0; i < tries; i++) {
     const rpcUrl = currentRpc();
-    if (!rpcUrl) throw new Error("No RPC endpoints available");
     const provider = makeProvider(rpcUrl);
     try {
       return await fn(provider);
     } catch (err) {
       lastErr = err;
-      const msg = String(err?.message || err).toLowerCase();
-      if (msg.includes("unauthorized") || msg.includes("authentication")) {
-        console.warn(`Provider ${rpcUrl} unauthorized. Removing from list.`);
-        removeRpc(rpcUrl);
-        if (RPC_LIST.length === 0) throw new Error("All RPC endpoints unauthorized/removed. Fix config.");
-      } else {
-        console.warn(`Provider ${rpcUrl} failed: ${msg}. Rotating provider.`);
-        // if provider signals rate-limit-like errors, set a cooldown for it
-        const isRate = /rate|limit|limit exceeded|-32005/.test(msg);
-        if (isRate) {
-          providerCooldowns.set(rpcUrl, Date.now() + PROVIDER_COOLDOWN_MS);
-          console.warn(`Cooldown set for ${rpcUrl} for ${PROVIDER_COOLDOWN_MS}ms`);
-        }
-        nextRpcIdx();
-      }
-      // wait a bit before trying next provider
-      await sleep(100 + Math.floor(Math.random() * 250));
+      console.warn(`Provider ${rpcUrl} failed: ${err?.message || err}. Rotating provider.`);
+      nextRpcIdx();
+      // small pause before next try
+      await sleep(50 + Math.floor(Math.random() * 120));
     }
   }
   throw lastErr;
 }
 
-/* ---------------- getLogs with retries+backoff (marks provider cooldown on repeated rate-limits) ---------------- */
-async function getLogsWithRetries(provider, filter, maxRetries = 6) {
-  const base = 300;
-  const jitter = 250;
+// getLogs with retries+backoff using current provider (but tryWithRotation wraps provider rotation)
+async function getLogsWithRetries(provider, filter, maxRetries = 5) {
+  const base = 200;
+  const jitter = 150;
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     try {
       return await provider.getLogs(filter);
     } catch (err) {
-      const msg = String(err?.message || err).toLowerCase();
-      // if unauthorized => bubble up special error
-      if (msg.includes("unauthorized") || msg.includes("authentication")) {
-        const e = new Error("UNAUTHORIZED_RPC");
-        e.code = "UNAUTHORIZED_RPC";
-        throw e;
-      }
-      const isRateLimit = msg.includes("-32005") || /rate\s*limit/i.test(msg) || /method eth_getLogs in batch triggered rate limit/i.test(msg) || /limit exceeded/i.test(msg);
+      const msg = String(err?.message || err);
+      const isRateLimit = msg.includes("-32005") || /rate\s*limit/i.test(msg) || /getLogs.*rate/i.test(msg);
       if (!isRateLimit || attempt === maxRetries) throw err;
-
-      // mark provider cooldown if it has failed multiple attempts
-      try {
-        const url = provider._rpcUrl || null;
-        if (url && attempt >= 1) {
-          providerCooldowns.set(url, Date.now() + PROVIDER_COOLDOWN_MS);
-          console.warn(`Marking provider ${url} as cooldown for ${PROVIDER_COOLDOWN_MS}ms due to repeated rate-limits`);
-        }
-      } catch (e) { /* ignore */ }
-
       const delay = Math.round(base * Math.pow(2, attempt) + (Math.random() * jitter));
-      console.warn(`getLogs rate-limited (attempt ${attempt+1}/${maxRetries+1}), backing off ${delay}ms — ${msg}`);
+      console.warn(`getLogs rate-limited (attempt ${attempt+1}/${maxRetries}), backing off ${delay}ms — ${msg}`);
       await sleep(delay);
     }
   }
@@ -190,21 +91,23 @@ async function throttledGetLogs(provider, filter) {
   return getLogsWithRetries(provider, filter);
 }
 
-/* ---------------- fetch logs for a block with fallback ---------------- */
+// fetch logs for a block with single-block attempt then small-range fallback (uses provider rotation)
 async function fetchLogsForBlockOrRange(blockNum) {
   const transferTopic = ethers.id("Transfer(address,address,uint256)");
-  const depositHex = (DEPOSIT_ADDR || "").replace(/^0x/i, "").toLowerCase();
+  const depositHex = DEPOSIT_ADDR.replace(/^0x/i, "").toLowerCase();
   const toTopic = "0x" + depositHex.padStart(64, "0");
 
   const singleFilter = { address: TOKEN_CONTRACT, fromBlock: blockNum, toBlock: blockNum, topics: [transferTopic, null, toTopic] };
 
+  // try with rotation wrapper: it provides a provider to the inner function
   try {
     return await tryWithRotation(async (provider) => {
       return await throttledGetLogs(provider, singleFilter);
     }, { maxTries: RPC_LIST.length });
   } catch (err) {
     console.warn(`single-block getLogs failed for ${blockNum}: ${err?.message || err}. Trying small range fallback.`);
-    const fromB = Math.max(0, blockNum - Math.max(1, MAX_LOG_BATCH) + 1);
+    // fallback range
+    const fromB = Math.max(0, blockNum - MAX_LOG_BATCH + 1);
     const rangeFilter = { address: TOKEN_CONTRACT, fromBlock: fromB, toBlock: blockNum, topics: [transferTopic, null, toTopic] };
     try {
       return await tryWithRotation(async (provider) => {
@@ -231,6 +134,7 @@ async function initToken() {
     return;
   }
   try {
+    // use rotation to call decimals (provider chosen by tryWithRotation)
     const decimals = await tryWithRotation(async (provider) => {
       const contract = new ethers.Contract(TOKEN_CONTRACT, ["function decimals() view returns (uint8)"], provider);
       return contract.decimals();
@@ -245,6 +149,7 @@ async function initToken() {
 
 let lastCheckedBlock = 0n;
 async function initLastBlock() {
+  // use rotation for blockNumber
   const bn = await tryWithRotation(p => p.getBlockNumber());
   lastCheckedBlock = BigInt(bn) - BigInt(1 + CONFIRMATIONS);
   if (lastCheckedBlock < 0n) lastCheckedBlock = 0n;
@@ -312,11 +217,6 @@ async function finalizePending(pending, txHash) {
 /* ---------------- main scan loop ---------------- */
 async function scanLoop() {
   try {
-    if (!RPC_LIST.length) {
-      console.error("No RPC endpoints available at runtime. Exiting.");
-      process.exit(1);
-    }
-
     const latest = BigInt(await tryWithRotation(p => p.getBlockNumber()));
     const toCheckUntil = latest - BigInt(CONFIRMATIONS);
     if (toCheckUntil <= lastCheckedBlock) return;
@@ -334,7 +234,7 @@ async function scanLoop() {
         try {
           const bobj = await tryWithRotation(p => p.getBlock(blockNum));
           if (bobj && Array.isArray(bobj.transactions)) {
-            block = { number: bobj.number, timestamp: bobj.timestamp, transactions: bobj.transactions };
+            block = { number: bobj.number, timestamp: bobj.timestamp, transactions: [] };
           } else block = null;
         } catch (e2) {
           console.warn("Fallback getBlock failed for", blockNum, e2?.message || e2);
@@ -400,7 +300,6 @@ async function scanLoop() {
   console.log("Starting BSC scanner...");
   if (!DEPOSIT_ADDR) { console.error("DEPOSIT_ADDRESS not configured. Set DEPOSIT_ADDRESS in .env and restart scanner."); process.exit(1); }
   console.log("Using RPC endpoints:", RPC_LIST);
-  await probeAndPruneRpcs();
   await connectMongo();
   await initToken();
   await initLastBlock();
