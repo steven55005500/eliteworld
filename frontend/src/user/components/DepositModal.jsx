@@ -180,26 +180,52 @@ export default function DepositWizardModal({ isOpen, onClose, onDepositSuccess }
   };
 
   // finalize function (idempotent guard)
-  const finalize = async (opts = {}) => {
-    if (!session || !session.ref) return alert("No session to finalize");
-    if (finalizeCalledRef.current) return;
-    try {
-      finalizeCalledRef.current = true;
-      setSubmitting(true);
-      const res = await api.post("/deposit/finalize", { ref: session.ref });
-      const { message } = res.data || {};
-      onDepositSuccess?.();
-      alert(message || "✅ Deposit successful!");
-      onClose?.();
-    } catch (err) {
-      console.error(err);
-      // allow retry if finalize failed
+ const finalize = async (opts = {}) => {
+  if (!session || !session.ref) return alert("No session to finalize");
+  if (finalizeCalledRef.current) return;
+  try {
+    finalizeCalledRef.current = true;
+    setSubmitting(true);
+
+    const res = await api.post("/deposit/finalize", { ref: session.ref });
+    const { message } = res.data || {};
+    onDepositSuccess?.();
+    alert(message || "✅ Deposit successful!");
+    onClose?.();
+  } catch (err) {
+    console.error(err);
+
+    const code = err?.response?.status;
+
+    // If backend returns 404, try a one-time status check — scanner may have already finalized
+    if (code === 404) {
+      try {
+        const r = await api.get("/deposit/status", { params: { ref: session.ref } });
+        if (r.data?.status === "received") {
+          // Treat as success (already finalized by scanner)
+          onDepositSuccess?.();
+          alert("✅ Deposit successful (already finalized).");
+          onClose?.();
+          return;
+        }
+        // if status is still pending/expired, fall through to error handling below
+      } catch (e2) {
+        // ignore and fall through to generic error message below
+        console.warn("Status check after 404 failed:", e2);
+      }
       finalizeCalledRef.current = false;
-      alert(err?.response?.data?.message || "Could not finalize deposit");
-    } finally {
-      if (isMountedRef.current) setSubmitting(false);
+      alert("Deposit not found. Please try again or contact support.");
+      return;
     }
-  };
+
+    // allow retry if finalize failed for other reasons
+    finalizeCalledRef.current = false;
+    alert(err?.response?.data?.message || "Could not finalize deposit");
+  } finally {
+    if (isMountedRef.current) setSubmitting(false);
+  }
+};
+
 
   // Auto-finalize when status flips to 'received'
   useEffect(() => {

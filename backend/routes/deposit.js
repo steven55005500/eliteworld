@@ -165,13 +165,62 @@ router.get("/status", auth, async (req, res) => {
  * Body: { ref }
  * Resp: same payload as /create (credit summary)
  */
+/**
+ * POST /api/deposit/finalize
+ * Body: { ref }
+ * Resp: same payload as /create (credit summary)
+ *
+ * Robust: if Pending is already deleted but Deposit exists (ref), treat as success.
+ */
 router.post("/finalize", auth, async (req, res) => {
   try {
     const { ref } = req.body || {};
     if (!ref) return res.status(400).json({ message: "ref required" });
 
-    const pending = await Pending.findOne({ ref, userId: req.user.userId });
-    if (!pending) return res.status(404).json({ message: "Not found" });
+    // 1) Try find pending first
+    let pending = await Pending.findOne({ ref, userId: req.user.userId });
+
+    // 2) If no pending, maybe scanner already finalized — check Deposit
+    if (!pending) {
+      const existing = await Deposit.findOne({ ref, userId: req.user.userId }).lean();
+      if (existing) {
+        // Already finalized earlier — return the same success payload shape
+        const user = await User.findOne({ userId: req.user.userId });
+        const lots = (user?.roiLots || []).map(lotView);
+        return res.json({
+          success: true,
+          message: `✅ Deposit already finalized.`,
+          tradePower: Number(user.tradePower.toFixed(2)),
+          totalEarned: Number((user.totalEarned || 0).toFixed(2)),
+          creditedOnSettle: 0,
+          lastSettlement: user.lastSettlement,
+          lots,
+        });
+      }
+
+      // Optional: maybe frontend has txHash only
+      if (req.body.txHash) {
+        const byTx = await Deposit.findOne({ txHash: req.body.txHash, userId: req.user.userId }).lean();
+        if (byTx) {
+          const user = await User.findOne({ userId: req.user.userId });
+          const lots = (user?.roiLots || []).map(lotView);
+          return res.json({
+            success: true,
+            message: `✅ Deposit already finalized.`,
+            tradePower: Number(user.tradePower.toFixed(2)),
+            totalEarned: Number((user.totalEarned || 0).toFixed(2)),
+            creditedOnSettle: 0,
+            lastSettlement: user.lastSettlement,
+            lots,
+          });
+        }
+      }
+
+      // Nothing found -> not found
+      return res.status(404).json({ message: "Not found" });
+    }
+
+    // 3) If pending exists, make sure it's received
     if (pending.status === "expired") {
       return res.status(400).json({ message: "Session expired. Start again." });
     }
@@ -179,29 +228,27 @@ router.post("/finalize", auth, async (req, res) => {
       return res.status(400).json({ message: "Payment not received yet" });
     }
 
+    // 4) finalize as before
     const user = await User.findOne({ userId: req.user.userId });
     if (!user) return res.status(404).json({ message: "User not found" });
 
     const num = Number(pending.amount);
     const preTP = Number(user.tradePower || 0);
-
     const priorDeposits = await Deposit.countDocuments({ userId: user.userId });
-
     const preSettle = await settleUserLots(user);
 
     // IMPORTANT: store ref on Deposit so frontend/backend can find deposits by ref
     await Deposit.create({
       userId: user.userId,
       ref: pending.ref,
-      amount: r4(num),
+      amount: Math.round((num || 0) * 1e4) / 1e4,
       network: pending.network,
       txHash: pending.txHash,
     });
 
     await payReferralOnDeposit(user, num, { priorDeposits });
 
-    user.tradePower = r4(preTP + num);
-
+    user.tradePower = Math.round((preTP + num) * 1e4) / 1e4;
     makeNewLotForDeposit(user, num, { baseTP: preTP });
 
     await user.save();
@@ -221,6 +268,7 @@ router.post("/finalize", auth, async (req, res) => {
     return res.status(500).json({ message: "finalize failed" });
   }
 });
+
 
 /* =====================================================
  * History
