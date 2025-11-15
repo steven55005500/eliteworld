@@ -238,8 +238,14 @@ async function scanLoop() {
       if (TOKEN_CONTRACT) {
         try {
           const transferTopic = ethers.id("Transfer(address,address,uint256)");
-          // topics: [TransferTopic, null, toAddressPadded]
-          const toTopic = ethers.hexZeroPad(DEPOSIT_ADDR, 32);
+
+          // build toTopic manually: deposit address without 0x, padded left to 64 hex chars
+          const depositHex = DEPOSIT_ADDR.replace(/^0x/i, "").toLowerCase();
+          if (depositHex.length !== 40) {
+            console.warn("Invalid DEPOSIT_ADDR format for padding:", DEPOSIT_ADDR);
+          }
+          const toTopic = "0x" + depositHex.padStart(64, "0");
+
           const logs = await provider.getLogs({
             address: TOKEN_CONTRACT,
             fromBlock: blockNum,
@@ -249,7 +255,7 @@ async function scanLoop() {
           for (const log of logs) {
             try {
               // log.data is hex of value
-              const raw = BigInt(log.data);
+              const raw = BigInt(log.data || "0x0");
               const pending = await findMatchingPendingToken(DEPOSIT_ADDR, raw, block.timestamp);
               if (pending) {
                 console.log("Found matching token pending:", pending.ref, "txLog:", log.transactionHash);
