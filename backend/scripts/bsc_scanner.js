@@ -25,7 +25,77 @@ const TOKEN_CONTRACT = (process.env.TOKEN_CONTRACT || "").toLowerCase() || null;
 const POLL_INTERVAL = Number(process.env.SCAN_POLL_INTERVAL_SEC || 12) * 1000;
 const CONFIRMATIONS = Number(process.env.CONFIRMATIONS || 1);
 
-// Connect to MongoDB
+// Throttle / retry config (adjust via env)
+const MIN_GETLOGS_GAP_MS = Number(process.env.MIN_GETLOGS_GAP_MS || 30); // ms gap between getLogs calls
+const MAX_LOG_BATCH = Number(process.env.MAX_LOG_BATCH || 10); // fallback range size when single-block getLogs fails
+
+/* -------------------- Helpers: sleep + resilient getLogs -------------------- */
+function sleep(ms) {
+  return new Promise((res) => setTimeout(res, ms));
+}
+
+async function getLogsWithRetries(filter, opts = {}) {
+  const maxRetries = opts.maxRetries ?? 5;
+  const baseDelay = opts.baseDelayMs ?? 250;
+  const jitter = opts.jitter ?? 150;
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    try {
+      return await provider.getLogs(filter);
+    } catch (err) {
+      const msg = String(err?.message || err);
+      const isRateLimit = msg.includes("-32005") || /rate\s*limit/i.test(msg) || /eth_getLogs.*rate/i.test(msg);
+      if (!isRateLimit || attempt === maxRetries) {
+        // not a rate-limit or no retries left -> rethrow
+        throw err;
+      }
+      const delay = Math.round(baseDelay * Math.pow(2, attempt) + (Math.random() * jitter));
+      console.warn(`getLogs rate-limited (attempt ${attempt + 1}/${maxRetries}), backing off ${delay}ms — reason: ${msg}`);
+      await sleep(delay);
+    }
+  }
+  return [];
+}
+
+let _lastGetLogsTs = 0;
+async function throttledGetLogs(filter) {
+  const now = Date.now();
+  const since = now - _lastGetLogsTs;
+  if (since < MIN_GETLOGS_GAP_MS) {
+    await sleep(MIN_GETLOGS_GAP_MS - since + 1);
+  }
+  _lastGetLogsTs = Date.now();
+  return getLogsWithRetries(filter);
+}
+
+// Try single-block logs; on failure try a small range up to MAX_LOG_BATCH
+async function fetchLogsForBlockOrRange(blockNum) {
+  const transferTopic = ethers.id("Transfer(address,address,uint256)");
+  const depositHex = DEPOSIT_ADDR.replace(/^0x/i, "").toLowerCase();
+  const toTopic = "0x" + depositHex.padStart(64, "0");
+
+  const singleFilter = { address: TOKEN_CONTRACT, fromBlock: blockNum, toBlock: blockNum, topics: [transferTopic, null, toTopic] };
+  try {
+    return await throttledGetLogs(singleFilter);
+  } catch (err) {
+    console.warn(`single-block getLogs failed for ${blockNum}: ${err?.message || err}. Trying small range fallback.`);
+    const fromB = Math.max(0, blockNum - MAX_LOG_BATCH + 1);
+    const rangeFilter = { address: TOKEN_CONTRACT, fromBlock: fromB, toBlock: blockNum, topics: [transferTopic, null, toTopic] };
+    try {
+      const logsRange = await getLogsWithRetries(rangeFilter, { maxRetries: 6, baseDelayMs: 300, jitter: 300 });
+      // filter results to blockNum where possible (some providers return blockNumber as hex/number)
+      return logsRange.filter(l => {
+        if (!l.blockNumber) return true;
+        const bn = Number(l.blockNumber);
+        return bn === blockNum;
+      });
+    } catch (err2) {
+      console.warn(`range fallback also failed for blocks ${fromB}-${blockNum}: ${err2?.message || err2}`);
+      return [];
+    }
+  }
+}
+
+/* -------------------- Connect to MongoDB -------------------- */
 async function connectMongo() {
   if (!process.env.MONGO_URI) {
     console.error("MONGO_URI not set. Exiting.");
@@ -35,7 +105,7 @@ async function connectMongo() {
   console.log("Mongo connected");
 }
 
-// Token init
+/* -------------------- Token init -------------------- */
 let tokenDecimals = 18;
 let tokenIface = null;
 async function initToken() {
@@ -58,7 +128,7 @@ async function initToken() {
   }
 }
 
-// Track last checked block
+/* -------------------- Track last checked block -------------------- */
 let lastCheckedBlock = 0n;
 async function initLastBlock() {
   const bn = await provider.getBlockNumber();
@@ -67,7 +137,7 @@ async function initLastBlock() {
   console.log("Starting scan at block", String(lastCheckedBlock));
 }
 
-// Matching helpers (native & token) — tolerant and checks createdAt
+/* -------------------- Matching helpers (native & token) -------------------- */
 async function findMatchingPendingNative(toAddress, valueWei, blockTimestamp) {
   const valueEth = Number(ethers.formatUnits(valueWei, 18));
   const tol = 1e-6;
@@ -110,7 +180,7 @@ async function findMatchingPendingToken(toAddress, rawValue, blockTimestamp) {
   return null;
 }
 
-// Finalize pending (defensive)
+/* -------------------- Finalize pending (defensive) -------------------- */
 async function finalizePending(pending, txHash) {
   try {
     const latest = await Pending.findById(pending._id);
@@ -164,7 +234,7 @@ async function finalizePending(pending, txHash) {
   }
 }
 
-// Main scan loop — uses eth_getBlockByNumber to get full txs; falls back if needed
+/* -------------------- Main scan loop -------------------- */
 async function scanLoop() {
   try {
     const latest = BigInt(await provider.getBlockNumber());
@@ -199,19 +269,17 @@ async function scanLoop() {
 
       console.log("Scanning block", blockNum, "txs:", (block.transactions || []).length);
 
-      // 1) native txs: process only when TOKEN_CONTRACT is NOT set (we want token-only behavior if configured)
+      // 1) native txs: process only when TOKEN_CONTRACT is NOT set
       if (!TOKEN_CONTRACT) {
         for (const tx of (block.transactions || [])) {
           try {
             if (!tx.to) continue;
             if (tx.to.toLowerCase() === DEPOSIT_ADDR) {
-              // Normalize value - tx.value may be hex string or numeric
               let rawValue = tx.value ?? tx?.amount ?? "0x0";
               let valueWei = 0n;
               if (typeof rawValue === "string" && rawValue.startsWith("0x")) {
                 valueWei = BigInt(rawValue);
               } else {
-                // numeric string or number
                 valueWei = BigInt(String(rawValue));
               }
 
@@ -237,24 +305,10 @@ async function scanLoop() {
       // 2) token Transfer logs (independent of eth_getBlockByNumber) — runs only if TOKEN_CONTRACT configured
       if (TOKEN_CONTRACT) {
         try {
-          const transferTopic = ethers.id("Transfer(address,address,uint256)");
+          const logs = await fetchLogsForBlockOrRange(blockNum);
 
-          // build toTopic manually: deposit address without 0x, padded left to 64 hex chars
-          const depositHex = DEPOSIT_ADDR.replace(/^0x/i, "").toLowerCase();
-          if (depositHex.length !== 40) {
-            console.warn("Invalid DEPOSIT_ADDR format for padding:", DEPOSIT_ADDR);
-          }
-          const toTopic = "0x" + depositHex.padStart(64, "0");
-
-          const logs = await provider.getLogs({
-            address: TOKEN_CONTRACT,
-            fromBlock: blockNum,
-            toBlock: blockNum,
-            topics: [transferTopic, null, toTopic]
-          });
           for (const log of logs) {
             try {
-              // log.data is hex of value
               const raw = BigInt(log.data || "0x0");
               const pending = await findMatchingPendingToken(DEPOSIT_ADDR, raw, block.timestamp);
               if (pending) {
@@ -264,14 +318,14 @@ async function scanLoop() {
                 await pending.save();
                 await finalizePending(pending, log.transactionHash);
               } else {
-                console.log("Token transfer to deposit address but no pending matched:", String(ethers.formatUnits(raw, tokenDecimals)));
+                console.log("Token transfer to deposit address but no pending matched:", String(ethers.formatUnits(raw, tokenDecimals)), "tx:", log.transactionHash);
               }
             } catch (le) {
               console.warn("Error processing token log", le.message || le);
             }
           }
         } catch (e) {
-          console.warn("Token log fetch error in block", blockNum, e.message || e);
+          console.warn("Token log fetch overall error in block", blockNum, e.message || e);
         }
       }
     }
@@ -282,7 +336,7 @@ async function scanLoop() {
   }
 }
 
-// Runner
+/* -------------------- Runner -------------------- */
 (async () => {
   console.log("Starting BSC scanner...");
   if (!DEPOSIT_ADDR) {
