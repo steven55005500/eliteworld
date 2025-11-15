@@ -17,6 +17,8 @@ export default function DepositWizardModal({ isOpen, onClose, onDepositSuccess }
   const tokenRef = useRef(null);
   const countdownRef = useRef(null);
   const pollRef = useRef(null);
+  const finalizeCalledRef = useRef(false); // prevents double finalize
+  const isMountedRef = useRef(true);
 
   // helpers
   const isValidBSC = (addr) => /^0x[a-fA-F0-9]{40}$/.test(addr || "");
@@ -57,14 +59,18 @@ export default function DepositWizardModal({ isOpen, onClose, onDepositSuccess }
       setStatus("pending");
       setSecondsLeft(0);
       setReveal(false);
+      finalizeCalledRef.current = false;
       if (countdownRef.current) clearInterval(countdownRef.current);
       if (pollRef.current) clearInterval(pollRef.current);
     }
+    // keep mounted flag
+    isMountedRef.current = !!isOpen;
   }, [isOpen]);
 
   // cleanup on unmount
   useEffect(() => {
     return () => {
+      isMountedRef.current = false;
       if (countdownRef.current) clearInterval(countdownRef.current);
       if (pollRef.current) clearInterval(pollRef.current);
     };
@@ -102,13 +108,14 @@ export default function DepositWizardModal({ isOpen, onClose, onDepositSuccess }
       setSession(data);
       setStep(2);
       setStatus("pending");
+      finalizeCalledRef.current = false;
 
       // countdown
       const expiry = new Date(data.expiresAtISO).getTime();
       const tick = () => {
         const left = Math.max(0, Math.floor((expiry - Date.now()) / 1000));
-        setSecondsLeft(left);
-        if (left === 0) setStatus((s) => (s === "received" ? s : "expired"));
+        if (isMountedRef.current) setSecondsLeft(left);
+        if (left === 0 && isMountedRef.current) setStatus((s) => (s === "received" ? s : "expired"));
       };
       tick();
       if (countdownRef.current) clearInterval(countdownRef.current);
@@ -120,39 +127,58 @@ export default function DepositWizardModal({ isOpen, onClose, onDepositSuccess }
         try {
           const r = await api.get("/deposit/status", { params: { ref: data.ref } });
           const s = r.data?.status || "pending";
-          setStatus(s);
+          if (isMountedRef.current) setStatus(s);
+          // if received -> stop polling
           if (s === "received" || s === "expired") {
-            clearInterval(pollRef.current);
-            pollRef.current = null;
+            if (pollRef.current) {
+              clearInterval(pollRef.current);
+              pollRef.current = null;
+            }
           }
         } catch (err) {
           // keep polling even on transient errors
-          // console.warn("status poll error", err?.message);
         }
       }, 5000);
     } catch (e) {
       console.error(e);
       alert(e?.response?.data?.message || e.message || "Failed to start deposit");
     } finally {
-      setSubmitting(false);
+      if (isMountedRef.current) setSubmitting(false);
     }
   };
 
-  const finalize = async () => {
+  // finalize function (idempotent guard)
+  const finalize = async (opts = {}) => {
+    if (!session || !session.ref) return alert("No session to finalize");
+    if (finalizeCalledRef.current) return;
     try {
+      finalizeCalledRef.current = true;
       setSubmitting(true);
       const res = await api.post("/deposit/finalize", { ref: session.ref });
-      const { message, newTP } = res.data || {};
-      onDepositSuccess?.(newTP);
+      const { message } = res.data || {};
+      onDepositSuccess?.();
       alert(message || "✅ Deposit successful!");
       onClose?.();
     } catch (err) {
       console.error(err);
+      // allow retry if finalize failed
+      finalizeCalledRef.current = false;
       alert(err?.response?.data?.message || "Could not finalize deposit");
     } finally {
-      setSubmitting(false);
+      if (isMountedRef.current) setSubmitting(false);
     }
   };
+
+  // Auto-finalize when status flips to 'received'
+  useEffect(() => {
+    if (status === "received" && session && session.ref && !finalizeCalledRef.current) {
+      // small debounce so UI shows 'Received' first
+      const t = setTimeout(() => {
+        finalize();
+      }, 800);
+      return () => clearTimeout(t);
+    }
+  }, [status, session]);
 
   if (!isOpen) return null;
 
@@ -166,7 +192,7 @@ export default function DepositWizardModal({ isOpen, onClose, onDepositSuccess }
     </div>
   );
 
-  const canFinalize = status === "received" && isValidBSC(session?.address);
+  const canFinalize = status === "received" && isValidBSC(session?.address) && !finalizeCalledRef.current;
 
   return (
     <div style={{
@@ -301,7 +327,7 @@ export default function DepositWizardModal({ isOpen, onClose, onDepositSuccess }
                 color: status === "received" ? '#16a34a' : status === "expired" ? '#dc2626' : '#374151'
               }}>
                 {status === "pending" && "Not Received"}
-                {status === "received" && "Received"}
+                {status === "received" && "Received — finalizing..."}
                 {status === "expired" && "Expired"}
               </span>
             </div>
@@ -314,11 +340,11 @@ export default function DepositWizardModal({ isOpen, onClose, onDepositSuccess }
                 Cancel
               </button>
               <button
-                onClick={finalize}
+                onClick={()=>finalize()}
                 disabled={!canFinalize || submitting}
                 style={{ flex:1, background:'#84cc16', color:'#fff', border:'none', borderRadius:12, padding:'10px 0', fontWeight:700, cursor:'pointer', opacity: !canFinalize || submitting ? .6 : 1 }}
               >
-                Continue
+                {finalizeCalledRef.current ? "Processing..." : "Continue"}
               </button>
             </div>
           </div>
