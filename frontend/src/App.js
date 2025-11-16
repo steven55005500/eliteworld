@@ -15,17 +15,15 @@ import TradingStatusPage from "./user/pages/TradingStatusPage";
 import TradePowerPage from "./user/pages/TradePowerPage";
 
 /* ------------ Admin pages ------------ */
+import AdminLayout from "./admin//components/AdminLayout";         // <-- layout with Sidebar + topbar + Outlet
 import AdminPanel from "./admin/pages/AdminPanel.jsx";
 import AdminUsers from "./admin/pages/AdminUsers.jsx";
 import AdminROI from "./admin/pages/AdminROI.jsx";
 import AdminSettings from "./admin/pages/AdminSettings.jsx";
 import AdminLogin from "./admin/pages/AdminLogin.jsx";
 import AdminWithdrawals from "./admin/pages/AdminWithdrawals";
-import AdminDeposits from "./admin/pages/Deposits.jsx"; // <- new deposits page
-
- import AdminManualDeposit from "./admin/pages/ManualDeposit.jsx";
-
-/* then in admin routes */
+import AdminDeposits from "./admin/pages/Deposits.jsx"; // deposits list page
+import AdminManualDeposit from "./admin/pages/ManualDeposit.jsx";
 
 /* ---------- Guards ---------- */
 function RequireAuth({ children }) {
@@ -33,7 +31,7 @@ function RequireAuth({ children }) {
   return user ? children : <Navigate to="/login" replace />;
 }
 
-// Admin area is kept separate from user auth.
+// Admin guard uses admintoken presence (existing approach)
 function RequireAdmin({ children }) {
   const hasAdmin = !!localStorage.getItem("admintoken");
   return hasAdmin ? children : <Navigate to="/admin/login" replace />;
@@ -53,132 +51,35 @@ export default function App() {
           {/* Default → Dashboard */}
           <Route path="/" element={<Navigate to="/dashboard" replace />} />
 
-          {/* NOTE: /login intentionally NOT wrapped with PublicOnly.
-              The Login page itself controls whether to show the form or a "you're logged in" banner.
-              This ensures typing /login in the address bar will always render the Login page. */}
+          {/* Auth / public */}
           <Route path="/login" element={<Login />} />
-
-          {/* Keep register as public-only (optional) */}
-          <Route
-            path="/register"
-            element={
-              <PublicOnly>
-                <Register />
-              </PublicOnly>
-            }
-          />
+          <Route path="/register" element={<PublicOnly><Register /></PublicOnly>} />
 
           {/* Protected user routes */}
-          <Route
-            path="/dashboard"
-            element={
-              <RequireAuth>
-                <Dashboard />
-              </RequireAuth>
-            }
-          />
-          <Route
-            path="/deposit"
-            element={
-              <RequireAuth>
-                <Deposit />
-              </RequireAuth>
-            }
-          />
-          <Route
-            path="/withdraw"
-            element={
-              <RequireAuth>
-                <Withdraw />
-              </RequireAuth>
-            }
-          />
-          <Route
-            path="/transactions"
-            element={
-              <RequireAuth>
-                <Transactions />
-              </RequireAuth>
-            }
-          />
-          <Route
-            path="/dashboard/trading"
-            element={
-              <RequireAuth>
-                <TradingStatusPage />
-              </RequireAuth>
-            }
-          />
-          <Route
-            path="/dashboard/power"
-            element={
-              <RequireAuth>
-                <TradePowerPage />
-              </RequireAuth>
-            }
-          />
-          <Route
-            path="/income-history"
-            element={
-              <RequireAuth>
-                <WithdrawalHistory />
-              </RequireAuth>
-            }
-          />
+          <Route path="/dashboard" element={<RequireAuth><Dashboard /></RequireAuth>} />
+          <Route path="/deposit" element={<RequireAuth><Deposit /></RequireAuth>} />
+          <Route path="/withdraw" element={<RequireAuth><Withdraw /></RequireAuth>} />
+          <Route path="/transactions" element={<RequireAuth><Transactions /></RequireAuth>} />
+          <Route path="/dashboard/trading" element={<RequireAuth><TradingStatusPage /></RequireAuth>} />
+          <Route path="/dashboard/power" element={<RequireAuth><TradePowerPage /></RequireAuth>} />
+          <Route path="/income-history" element={<RequireAuth><WithdrawalHistory /></RequireAuth>} />
 
-          {/* Admin */}
+          {/* Admin login (public to admins) */}
           <Route path="/admin/login" element={<AdminLogin />} />
 
-          <Route
-            path="/admin"
-            element={
-              <RequireAdmin>
-                <AdminPanel />
-              </RequireAdmin>
-            }
-          />
-          <Route
-            path="/admin/users"
-            element={
-              <RequireAdmin>
-                <AdminUsers />
-              </RequireAdmin>
-            }
-          />
-          <Route
-            path="/admin/deposits"
-            element={
-              <RequireAdmin>
-                <AdminDeposits />
-              </RequireAdmin>
-            }
-          />
- <Route path="/admin/deposits/manual" element={<RequireAdmin><AdminManualDeposit /></RequireAdmin>} />
+          {/* Admin area: wrap with RequireAdmin + AdminLayout to keep Sidebar persistent */}
+          <Route path="/admin" element={<RequireAdmin><AdminLayout /></RequireAdmin>}>
+            {/* index -> admin dashboard */}
+            <Route index element={<AdminPanel />} />
 
-          <Route
-            path="/admin/withdrawals"
-            element={
-              <RequireAdmin>
-                <AdminWithdrawals />
-              </RequireAdmin>
-            }
-          />
-          <Route
-            path="/admin/roi"
-            element={
-              <RequireAdmin>
-                <AdminROI />
-              </RequireAdmin>
-            }
-          />
-          <Route
-            path="/admin/settings"
-            element={
-              <RequireAdmin>
-                <AdminSettings />
-              </RequireAdmin>
-            }
-          />
+            {/* nested admin pages */}
+            <Route path="users" element={<AdminUsers />} />
+            <Route path="deposits" element={<AdminDeposits />} />
+            <Route path="deposits/manual" element={<AdminManualDeposit />} />
+            <Route path="withdrawals" element={<AdminWithdrawals />} />
+            <Route path="roi" element={<AdminROI />} />
+            <Route path="settings" element={<AdminSettings />} />
+          </Route>
 
           {/* 404 */}
           <Route path="*" element={<div style={{ padding: 24 }}>Not Found</div>} />
