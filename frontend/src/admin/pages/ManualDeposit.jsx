@@ -9,11 +9,12 @@ export default function ManualDepositPage() {
   const [currency, setCurrency] = useState("USDT");
   const [note, setNote] = useState("");
   const [txnHash, setTxnHash] = useState("");
-  const [txInfo, setTxInfo] = useState(null); // { status: 'success'|'pending'|'not_found'|'failed', confirmations, blockNumber, meta }
+  const [txInfo, setTxInfo] = useState(null); // { status, confirmations, blockNumber, meta }
   const [verifying, setVerifying] = useState(false);
 
   const [loading, setLoading] = useState(false);
   const [msg, setMsg] = useState(null);
+  const [existingDeposit, setExistingDeposit] = useState(null); // store deposit returned by server on duplicate
   const navigate = useNavigate();
 
   // Verify transaction via backend
@@ -28,9 +29,10 @@ export default function ManualDepositPage() {
     setVerifying(true);
     try {
       const res = await apiAdmin.get("/deposits/verify-tx", { params: { hash } });
-      // expected res.data = { found: true/false, status: 'success'|'pending'|'failed'|'not_found', confirmations, blockNumber, meta }
       setTxInfo(res.data || { status: "not_found" });
       setMsg({ type: "success", text: `Tx check: ${res.data?.status || "unknown"}` });
+      // If server returns an existing deposit (rare), store it
+      if (res.data?.deposit) setExistingDeposit(res.data.deposit);
     } catch (err) {
       console.error("verify tx error", err);
       setMsg({ type: "error", text: err?.response?.data?.message || err?.message || "Failed to verify tx" });
@@ -42,6 +44,8 @@ export default function ManualDepositPage() {
   const submit = async (e) => {
     e.preventDefault();
     setMsg(null);
+    setExistingDeposit(null);
+
     if (!userId || !amount) {
       setMsg({ type: "error", text: "userId and amount are required" });
       return;
@@ -60,7 +64,6 @@ export default function ManualDepositPage() {
 
     setLoading(true);
     try {
-      // send txnHash and txInfo (if available) to let backend decide confirmation
       const body = {
         userId,
         amount: amt,
@@ -72,14 +75,42 @@ export default function ManualDepositPage() {
       };
 
       const res = await apiAdmin.post("/deposits/manual", body);
+
+      // success - server may return deposit or message
       const respMsg = res.data?.message || "Manual deposit created";
       setMsg({ type: "success", text: respMsg });
 
-      // redirect to manual deposits list (show flagged/pending if applicable)
+      // if server returns deposit, keep it (for link) — useful if it was created as pending/flagged
+      if (res.data?.deposit) setExistingDeposit(res.data.deposit);
+
+      // redirect to manual deposits list after short delay
       setTimeout(() => navigate("/admin/deposits?method=manual"), 800);
     } catch (err) {
       console.error("manual deposit error", err);
-      setMsg({ type: "error", text: err?.response?.data?.message || err?.message || "Failed to create deposit" });
+
+      const status = err?.response?.status;
+      const data = err?.response?.data || {};
+      // Duplicate already processed
+      if (status === 409) {
+        setMsg({ type: "error", text: data.message || "This transaction was already processed." });
+        if (data.deposit) setExistingDeposit(data.deposit);
+        return;
+      }
+      // Conflict where tx used with different metadata
+      if (status === 422) {
+        setMsg({ type: "error", text: data.message || "Transaction already used with different user/amount — manual review required." });
+        if (data.existing) setExistingDeposit(data.existing);
+        return;
+      }
+      // Server returned existing deposit (200) — show message and deposit info
+      if (status === 200 && data.deposit) {
+        setMsg({ type: "error", text: data.message || "Deposit with this txHash already exists." });
+        setExistingDeposit(data.deposit);
+        return;
+      }
+
+      // Generic fallback
+      setMsg({ type: "error", text: data.message || err?.message || "Failed to create deposit" });
     } finally {
       setLoading(false);
     }
@@ -100,6 +131,33 @@ export default function ManualDepositPage() {
       {msg && (
         <div className={`p-3 rounded mb-4 ${msg.type === "error" ? "bg-red-50 border border-red-200 text-red-700" : "bg-green-50 border border-green-200 text-green-700"}`}>
           {msg.text}
+        </div>
+      )}
+
+      {/* If existing deposit present (duplicate or returned), show quick card + view button */}
+      {existingDeposit && (
+        <div className="bg-yellow-50 border border-yellow-200 p-3 rounded mb-4 text-sm">
+          <div className="flex items-start justify-between">
+            <div>
+              <div className="font-medium">Existing deposit detected</div>
+              <div className="text-xs text-gray-600">User: {existingDeposit.userId} · Amount: {Number(existingDeposit.amount || 0)}</div>
+              <div className="text-xs text-gray-500">Status: {existingDeposit.status || "—"} · Tx: {existingDeposit.txHash || existingDeposit.ref || "—"}</div>
+            </div>
+            <div className="flex flex-col items-end gap-2">
+              <button
+                onClick={() => navigate(`/admin/deposits/${existingDeposit._id}`)}
+                className="px-3 py-1.5 rounded bg-blue-600 text-white text-sm"
+              >
+                View existing deposit
+              </button>
+              <button
+                onClick={() => { setExistingDeposit(null); setMsg(null); }}
+                className="px-3 py-1.5 rounded border text-sm"
+              >
+                Dismiss
+              </button>
+            </div>
+          </div>
         </div>
       )}
 
@@ -133,11 +191,11 @@ export default function ManualDepositPage() {
         <div>
           <label className="text-sm text-gray-600">Tx Hash (optional)</label>
           <div className="flex gap-2">
-            <input value={txnHash} onChange={(e) => { setTxnHash(e.target.value.trim()); setTxInfo(null); }} placeholder="0x..." className="flex-1 border rounded px-3 py-2" />
+            <input value={txnHash} onChange={(e) => { setTxnHash(e.target.value.trim()); setTxInfo(null); setExistingDeposit(null); }} placeholder="0x..." className="flex-1 border rounded px-3 py-2" />
             <button type="button" onClick={verifyTx} disabled={verifying || !txnHash} className="px-4 py-2 rounded bg-indigo-600 text-white disabled:opacity-60">
               {verifying ? "Checking…" : "Verify TX"}
             </button>
-            <button type="button" onClick={() => { setTxnHash(""); setTxInfo(null); setMsg(null); }} className="px-3 py-2 rounded border">Clear</button>
+            <button type="button" onClick={() => { setTxnHash(""); setTxInfo(null); setMsg(null); setExistingDeposit(null); }} className="px-3 py-2 rounded border">Clear</button>
           </div>
 
           {/* txInfo panel */}

@@ -349,28 +349,64 @@ router.get("/deposits/verify-tx", adminAuth, async (req, res) => {
 
 
 /* ------------------ POST /api/admin/deposits/manual (enhanced) ------------------ */
+// Replace your existing handler with this updated one
 router.post("/deposits/manual", adminAuth, async (req, res) => {
   try {
     if (!Deposit) return res.status(500).json({ message: "Deposit model missing" });
     if (!User) return res.status(500).json({ message: "User model missing" });
 
-    const { userId, amount, currency = "USDT", note = "", method = "manual", txnHash, txMeta } = req.body || {};
+    const {
+      userId,
+      amount,
+      currency = "USDT",
+      note = "",
+      method = "manual",
+      txnHash,
+      txMeta,
+    } = req.body || {};
+
     if (!userId) return res.status(400).json({ message: "userId required" });
     const amt = Number(amount || 0);
     if (!Number.isFinite(amt) || amt <= 0) return res.status(400).json({ message: "Invalid amount" });
 
-    // verify user
+    // verify user exists
     const user = await User.findOne({ userId }).select("userId name email").lean();
     if (!user) return res.status(404).json({ message: "User not found" });
+
+    // Normalize txnHash
+    const hash = txnHash ? String(txnHash).trim() : null;
+
+    // If txnHash provided -> check existing deposit to enforce idempotency
+    if (hash) {
+      const existing = await Deposit.findOne({ txnHash: hash }).lean();
+      if (existing) {
+        // If metadata mismatch -> require manual review
+        if (String(existing.userId) !== String(userId) || Number(existing.amount) !== amt) {
+          return res.status(422).json({
+            message: "TxHash already used with different user or amount — manual review required",
+            existing,
+            attempted: { userId, amount: amt },
+          });
+        }
+
+        // If already confirmed -> don't create again
+        if (existing.status === "confirmed") {
+          return res.status(409).json({ message: "Deposit with this txHash already processed", deposit: existing });
+        }
+
+        // If pending (or other) -> return existing to avoid duplicate
+        return res.status(200).json({ message: "Deposit with this txHash already exists", deposit: existing });
+      }
+    }
 
     // Decide initial status depending on txnHash verification
     let initialStatus = "confirmed";
     let noteSuffix = "";
-    if (txnHash) {
+    if (hash) {
       // try to verify on-chain
       try {
-        const provider = getProvider();
-        const receipt = await provider.getTransactionReceipt(txnHash);
+        const provider = getProvider(); // must exist and return JsonRpcProvider
+        const receipt = await provider.getTransactionReceipt(hash);
         if (!receipt) {
           // tx not mined / not found -> set pending and flag
           initialStatus = "pending";
@@ -380,7 +416,6 @@ router.post("/deposits/manual", adminAuth, async (req, res) => {
           if (receipt.status === 1) {
             initialStatus = "confirmed";
             noteSuffix = ` | tx confirmed (block ${receipt.blockNumber})`;
-            // attach tx meta if available
           } else {
             initialStatus = "pending";
             noteSuffix = ` | tx mined but failed (block ${receipt.blockNumber})`;
@@ -392,7 +427,7 @@ router.post("/deposits/manual", adminAuth, async (req, res) => {
         noteSuffix = " | tx verify error";
       }
     } else {
-      // no txnHash -> behavior: immediately confirm (manual)
+      // no txnHash -> default behavior: immediately confirm (you can change to 'pending' if you prefer)
       initialStatus = "confirmed";
     }
 
@@ -401,17 +436,28 @@ router.post("/deposits/manual", adminAuth, async (req, res) => {
       userId: user.userId,
       amount: amt,
       currency,
-      method: method || (txnHash ? "manual_with_tx" : "manual"),
+      method: method || (hash ? "manual_with_tx" : "manual"),
       status: initialStatus,
       note: (note || "") + noteSuffix,
       processedAt: initialStatus === "confirmed" ? now : null,
       createdAt: now,
       adminCreated: req.admin?.email || "admin",
-      txnHash: txnHash || null,
+      txnHash: hash,
       txMeta: txMeta || null,
     };
 
-    const created = await Deposit.create(depObj);
+    // Attempt to insert — race conditions handled by catching duplicate-key
+    let created;
+    try {
+      created = await Deposit.create(depObj);
+    } catch (e) {
+      // duplicate-key (race) — find the existing and return it
+      if (e && (e.code === 11000 || e.code === 11001)) {
+        const existing = await Deposit.findOne({ txnHash: depObj.txnHash }).lean();
+        return res.status(409).json({ message: "Duplicate txnHash (insert prevented)", deposit: existing });
+      }
+      throw e;
+    }
 
     // credit only if confirmed
     if (initialStatus === "confirmed") {
@@ -431,8 +477,8 @@ router.post("/deposits/manual", adminAuth, async (req, res) => {
       return res.status(201).json({ message: "Manual deposit created (pending/flagged). Verify tx or confirm later.", deposit: created });
     }
   } catch (e) {
-    console.error("admin/deposits manual create error:", e);
-    res.status(500).json({ message: "Manual deposit create failed" });
+    console.error("admin/deposits manual create error:", e && e.stack ? e.stack : e);
+    res.status(500).json({ message: "Manual deposit create failed", detail: String(e.message || e) });
   }
 });
 
