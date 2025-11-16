@@ -35,26 +35,10 @@ export default function AdminLayout() {
 
       {/* Topbar: keep small header with hamburger for mobile */}
       <div className={`transition-all duration-200 ease-in-out ${sidebarOpen ? "md:ml-64" : "md:ml-16"} ml-0`}>
-        <header className="flex items-center justify-between bg-white shadow px-4 py-3 sticky top-0 z-20">
-          <div className="flex items-center gap-3">
-            {/* Mobile hamburger */}
-            <button
-              onClick={() => setMobileOpen((s) => !s)}
-              className="md:hidden p-2 rounded hover:bg-gray-100"
-              aria-label="Open menu"
-            >
-              {/* simple hamburger icon (you can replace with heroicon) */}
-              <span className="text-lg">☰</span>
-            </button>
-
-            <h1 className="text-lg font-semibold">Admin</h1>
-          </div>
-
-          <div className="text-sm text-slate-500">Welcome, Admin</div>
-        </header>
+        
 
         {/* Page content */}
-        <main className="p-6 min-h-[calc(100vh-64px)]">
+        <main className="p- min-h-[calc(100vh-64px)]">
           <Outlet />
         </main>
 
