@@ -437,19 +437,34 @@ router.post("/deposits/manual", adminAuth, async (req, res) => {
 });
 
 
-/* ------------------ DEPOSITS SUMMARY (unchanged) ------------------ */
+ /* ------------------ GET /api/admin/deposits/summary (robust) ------------------ */
 router.get("/deposits/summary", adminAuth, async (_req, res) => {
   try {
-    if (!Deposit) return res.json({ total: 0, count: 0 });
-    const [sum] = await Deposit.aggregate([
+    if (!Deposit) {
+      console.warn("deposits/summary: Deposit model not found");
+      return res.json({ total: 0, count: 0 });
+    }
+
+    // Use aggregation but coerce amount to number to avoid type issues
+    const pipeline = [
+      { $project: { amount: { $toDouble: { $ifNull: ["$amount", 0] } } } },
       { $group: { _id: null, total: { $sum: "$amount" }, count: { $sum: 1 } } },
-    ]);
-    res.json({ total: sum?.total || 0, count: sum?.count || 0 });
+    ];
+
+    const [sum] = await Deposit.aggregate(pipeline).allowDiskUse(true);
+
+    const total = typeof sum?.total === "number" ? sum.total : Number(sum?.total || 0);
+    const count = Number(sum?.count || 0);
+
+    return res.json({ total, count });
   } catch (e) {
-    console.error("admin/deposits/summary error:", e);
-    res.status(500).json({ message: "Deposit summary error" });
+    // detailed logging for Railway/Heroku etc.
+    console.error("admin/deposits/summary error:", e && e.stack ? e.stack : e);
+    // return safe response so frontend doesn't blow up
+    res.status(500).json({ message: "Deposit summary error", detail: String(e.message || e) });
   }
 });
+
 
 /* ------------------ GET /api/admin/roi/summary ------------------ */
 router.get("/roi/summary", adminAuth, async (_req, res) => {
