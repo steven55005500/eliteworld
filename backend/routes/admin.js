@@ -304,48 +304,77 @@ router.post("/deposits/:id/reject", adminAuth, async (req, res) => {
  *   meta: { gasUsed, cumulativeGasUsed, ... } | null
  * }
  */
+// GET /api/admin/deposits/verify-tx?hash=0x...
 router.get("/deposits/verify-tx", adminAuth, async (req, res) => {
   try {
     const hash = String(req.query.hash || "").trim();
     if (!hash) return res.status(400).json({ message: "hash required" });
 
+    // provider helper - adapt if your getProvider() is named differently
+    if (typeof getProvider !== "function") {
+      console.error("verify-tx: getProvider() helper is not defined");
+      return res.status(500).json({ message: "Server misconfiguration: provider helper missing" });
+    }
+
     const provider = getProvider();
-    // fetch tx receipt
-    const receipt = await provider.getTransactionReceipt(hash);
+    if (!provider) {
+      console.error("verify-tx: getProvider() returned falsy provider");
+      return res.status(500).json({ message: "Server misconfiguration: provider unavailable" });
+    }
+
+    // Try fetch receipt first (fast if mined)
+    let receipt = null;
+    try {
+      receipt = await provider.getTransactionReceipt(hash);
+    } catch (rErr) {
+      console.error("verify-tx: getTransactionReceipt failed:", String(rErr));
+      // we continue to attempt getTransaction below — sometimes providers throw for bad input
+    }
+
+    // If no receipt, try to fetch transaction (may exist but not mined)
     if (!receipt) {
-      // maybe tx not mined yet — check provider.getTransaction for existence
-      const tx = await provider.getTransaction(hash);
-      if (!tx) {
-        return res.json({ found: false, status: "not_found" });
-      } else {
+      try {
+        const tx = await provider.getTransaction(hash);
+        if (!tx) {
+          // not found at all
+          return res.json({ found: false, status: "not_found" });
+        }
+        // tx exists but not mined yet
         return res.json({ found: true, status: "pending", confirmations: 0, blockNumber: null, meta: null });
+      } catch (tErr) {
+        console.error("verify-tx: getTransaction failed:", String(tErr));
+        return res.status(500).json({ message: "Failed to query transaction", detail: String(tErr) });
       }
     }
 
-    // check confirmations vs chain tip
-    const latest = await provider.getBlockNumber();
-    const confs = Math.max(0, latest - (receipt.blockNumber || 0) + 1);
-    // success detection: receipt.status === 1 indicates success on EVM
-    const success = receipt.status === 1;
-
-    const meta = {
-      gasUsed: receipt.gasUsed?.toString?.() ?? null,
-      cumulativeGasUsed: receipt.cumulativeGasUsed?.toString?.() ?? null,
-      logs: receipt.logs?.length ?? 0,
-    };
-
-    return res.json({
-      found: true,
-      status: success ? "success" : "failed",
-      confirmations: confs,
-      blockNumber: receipt.blockNumber,
-      meta,
-    });
+    // If we have a receipt — compute confirmations
+    try {
+      const latest = await provider.getBlockNumber();
+      const confs = Math.max(0, latest - (receipt.blockNumber || 0) + 1);
+      const success = receipt.status === 1;
+      const meta = {
+        gasUsed: receipt.gasUsed?.toString?.() ?? null,
+        cumulativeGasUsed: receipt.cumulativeGasUsed?.toString?.() ?? null,
+        logs: receipt.logs?.length ?? 0,
+      };
+      return res.json({
+        found: true,
+        status: success ? "success" : "failed",
+        confirmations: confs,
+        blockNumber: receipt.blockNumber,
+        meta,
+      });
+    } catch (finalErr) {
+      console.error("verify-tx: final processing failed:", String(finalErr));
+      return res.status(500).json({ message: "Failed to process receipt", detail: String(finalErr) });
+    }
   } catch (e) {
-    console.error("verify-tx error:", e);
-    return res.status(500).json({ message: "Failed to verify tx", detail: String(e) });
+    console.error("verify-tx error:", e && e.stack ? e.stack : e);
+    return res.status(500).json({ message: "Internal error", detail: String(e?.message || e) });
   }
 });
+
+
 
 
 /* ------------------ POST /api/admin/deposits/manual (enhanced) ------------------ */
