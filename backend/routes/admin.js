@@ -306,51 +306,53 @@ function getProvider() {
  * }
  */
 // GET /api/admin/deposits/verify-tx?hash=0x...
+// verbose verify-tx (drop-in replacement)
 router.get("/deposits/verify-tx", adminAuth, async (req, res) => {
+  const hash = String(req.query.hash || "").trim();
+  if (!hash) return res.status(400).json({ message: "hash required" });
+
+  // defensive: provider creation
+  let provider;
   try {
-    const hash = String(req.query.hash || "").trim();
-    if (!hash) return res.status(400).json({ message: "hash required" });
+    provider = getProvider();
+  } catch (err) {
+    console.error("verify-tx: getProvider() failed:", err && err.stack ? err.stack : err);
+    return res.status(500).json({ message: "RPC provider not configured", detail: String(err?.message || err) });
+  }
 
-    let provider;
-    try {
-      provider = getProvider();
-    } catch (e) {
-      return res.status(500).json({ message: "RPC provider not configured", detail: e.message });
-    }
-
-    // 1) Try receipt first (most reliable)
-    let receipt = null;
-    try {
-      receipt = await provider.getTransactionReceipt(hash);
-    } catch (rErr) {
-      console.error("verify-tx: getTransactionReceipt failed:", String(rErr));
-      // continue to try getTransaction below
-    }
-
-    // 2) If no receipt -> try getTransaction (may be unmined)
+  // Try to fetch receipt
+  try {
+    console.info("verify-tx: querying txReceipt for", hash);
+    const receipt = await provider.getTransactionReceipt(hash);
     if (!receipt) {
+      // try getTransaction
+      console.info("verify-tx: receipt not found, trying getTransaction");
       try {
         const tx = await provider.getTransaction(hash);
         if (!tx) {
+          console.info("verify-tx: tx not found at all");
           return res.json({ found: false, status: "not_found" });
+        } else {
+          console.info("verify-tx: tx found but not mined");
+          return res.json({ found: true, status: "pending", confirmations: 0, blockNumber: null, meta: null });
         }
-        return res.json({ found: true, status: "pending", confirmations: 0, blockNumber: null, meta: null });
-      } catch (tErr) {
-        console.error("verify-tx: getTransaction failed:", String(tErr));
-        return res.status(500).json({ message: "Failed to query transaction", detail: String(tErr) });
+      } catch (txErr) {
+        console.error("verify-tx: provider.getTransaction error:", txErr && txErr.stack ? txErr.stack : txErr);
+        return res.status(500).json({ message: "Failed to query transaction", detail: String(txErr?.message || txErr) });
       }
     }
 
-    // 3) Receipt exists -> compute confirmations & meta
+    // receipt exists
     try {
       const latest = await provider.getBlockNumber();
       const confs = Math.max(0, latest - (receipt.blockNumber || 0) + 1);
       const success = receipt.status === 1;
       const meta = {
-        gasUsed: receipt.gasUsed?.toString?.() ?? null,
-        cumulativeGasUsed: receipt.cumulativeGasUsed?.toString?.() ?? null,
-        logs: receipt.logs?.length ?? 0,
+        gasUsed: receipt.gasUsed?.toString?.() || null,
+        cumulativeGasUsed: receipt.cumulativeGasUsed?.toString?.() || null,
+        logsCount: receipt.logs?.length ?? 0,
       };
+      console.info("verify-tx: receipt processed", { hash, block: receipt.blockNumber, confirmations: confs, success });
       return res.json({
         found: true,
         status: success ? "success" : "failed",
@@ -358,15 +360,16 @@ router.get("/deposits/verify-tx", adminAuth, async (req, res) => {
         blockNumber: receipt.blockNumber,
         meta,
       });
-    } catch (finalErr) {
-      console.error("verify-tx: final processing failed:", String(finalErr));
-      return res.status(500).json({ message: "Failed to process receipt", detail: String(finalErr) });
+    } catch (procErr) {
+      console.error("verify-tx: processing receipt failed:", procErr && procErr.stack ? procErr.stack : procErr);
+      return res.status(500).json({ message: "Failed to process receipt", detail: String(procErr?.message || procErr) });
     }
-  } catch (e) {
-    console.error("verify-tx error:", e && e.stack ? e.stack : e);
-    return res.status(500).json({ message: "Internal error", detail: String(e?.message || e) });
+  } catch (outerErr) {
+    console.error("verify-tx: outer error:", outerErr && outerErr.stack ? outerErr.stack : outerErr);
+    return res.status(500).json({ message: "Internal verify error", detail: String(outerErr?.message || outerErr) });
   }
 });
+
 
 /* ------------------ POST /api/admin/deposits/manual (enhanced) ------------------ */
 // Replace your existing handler with this updated one
