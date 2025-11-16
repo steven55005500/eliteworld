@@ -291,12 +291,7 @@ router.post("/deposits/:id/reject", adminAuth, async (req, res) => {
 
 
 /* ------------------ CHAIN / PROVIDER HELPERS (add if not present) ------------------ */
-const { JsonRpcProvider } = require("ethers"); // already imported above
-function getProvider() {
-  const rpc = process.env.BSC_RPC_URL;
-  if (!rpc) throw new Error("Missing BSC_RPC_URL");
-  return new JsonRpcProvider(rpc);
-}
+ 
 
 /* ------------------ GET /api/admin/deposits/verify-tx?hash=0x... ------------------ */
 /**
