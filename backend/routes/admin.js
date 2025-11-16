@@ -2,6 +2,8 @@
 const express = require("express");
 const jwt = require("jsonwebtoken");
 const router = express.Router();
+const mongoose = require("mongoose");
+const { Types } = mongoose;
 
 // ---- Ethers v6 imports (NO ethers.utils.*) ----
 const {
@@ -205,15 +207,107 @@ router.get("/deposits", adminAuth, async (req, res) => {
   }
 });
 
-/* ------------------ GET single deposit ------------------ */
+/* ------------------ Provider helper for RPC calls ------------------ */
+function getProvider() {
+  const rpc = process.env.BSC_RPC_URL;
+  if (!rpc) {
+    console.error("getProvider: missing BSC_RPC_URL env");
+    throw new Error("Missing BSC_RPC_URL");
+  }
+  return new JsonRpcProvider(rpc);
+}
+
+/* ------------------ GET /api/admin/deposits/verify-tx?hash=0x... ------------------ */
+/**
+ * Returns:
+ * {
+ *   found: true/false,
+ *   status: "success"|"pending"|"failed"|"not_found",
+ *   confirmations: number,
+ *   blockNumber: number | null,
+ *   meta: { gasUsed, cumulativeGasUsed, ... } | null
+ * }
+ */
+// Keep verify-tx ABOVE the :id route so fixed path matches first
+router.get("/deposits/verify-tx", adminAuth, async (req, res) => {
+  try {
+    const hash = String(req.query.hash || "").trim();
+    if (!hash) return res.status(400).json({ message: "hash required" });
+
+    let provider;
+    try {
+      provider = getProvider();
+    } catch (e) {
+      console.error("verify-tx: getProvider failed:", e && e.stack ? e.stack : e);
+      return res.status(500).json({ message: "RPC provider not configured", detail: String(e?.message || e) });
+    }
+
+    // 1) Try receipt first (most reliable)
+    let receipt = null;
+    try {
+      receipt = await provider.getTransactionReceipt(hash);
+    } catch (rErr) {
+      console.error("verify-tx: getTransactionReceipt threw:", String(rErr));
+      // continue to try getTransaction below
+    }
+
+    // 2) If no receipt -> try getTransaction (may be unmined)
+    if (!receipt) {
+      try {
+        const tx = await provider.getTransaction(hash);
+        if (!tx) {
+          return res.json({ found: false, status: "not_found" });
+        }
+        return res.json({ found: true, status: "pending", confirmations: 0, blockNumber: null, meta: null });
+      } catch (tErr) {
+        console.error("verify-tx: getTransaction failed:", String(tErr));
+        return res.status(500).json({ message: "Failed to query transaction", detail: String(tErr) });
+      }
+    }
+
+    // 3) Receipt exists -> compute confirmations & meta
+    try {
+      const latest = await provider.getBlockNumber();
+      const confs = Math.max(0, latest - (receipt.blockNumber || 0) + 1);
+      const success = receipt.status === 1;
+      const meta = {
+        gasUsed: receipt.gasUsed?.toString?.() ?? null,
+        cumulativeGasUsed: receipt.cumulativeGasUsed?.toString?.() ?? null,
+        logs: receipt.logs?.length ?? 0,
+      };
+      return res.json({
+        found: true,
+        status: success ? "success" : "failed",
+        confirmations: confs,
+        blockNumber: receipt.blockNumber,
+        meta,
+      });
+    } catch (finalErr) {
+      console.error("verify-tx: final processing failed:", String(finalErr));
+      return res.status(500).json({ message: "Failed to process receipt", detail: String(finalErr) });
+    }
+  } catch (e) {
+    console.error("verify-tx error:", e && e.stack ? e.stack : e);
+    return res.status(500).json({ message: "Internal error", detail: String(e?.message || e) });
+  }
+});
+
+/* ------------------ GET single deposit (safe) ------------------ */
 router.get("/deposits/:id", adminAuth, async (req, res) => {
   try {
+    const id = String(req.params.id || "").trim();
+
+    // If the id isn't a valid ObjectId, return 400 so fixed routes (verify-tx) aren't swallowed
+    if (!Types.ObjectId.isValid(id)) {
+      return res.status(400).json({ message: "Invalid deposit id" });
+    }
+
     if (!Deposit) return res.status(500).json({ message: "Deposit model missing" });
-    const doc = await Deposit.findById(req.params.id).lean();
+    const doc = await Deposit.findById(id).lean();
     if (!doc) return res.status(404).json({ message: "Not found" });
     res.json(doc);
   } catch (e) {
-    console.error("admin/deposits get error:", e);
+    console.error("admin/deposits get error:", e && e.stack ? e.stack : e);
     res.status(500).json({ message: "Failed to fetch deposit" });
   }
 });
@@ -282,97 +376,6 @@ router.post("/deposits/:id/reject", adminAuth, async (req, res) => {
 });
 
 /* ------------------ POST /api/admin/deposits/manual (enhanced) ------------------ */
-/* ------------------ CHAIN / PROVIDER HELPERS (add if not present) ------------------ */
-
-/* Provider helper for rpc calls */
-function getProvider() {
-  const rpc = process.env.BSC_RPC_URL;
-  if (!rpc) {
-    console.error("verify-tx/getProvider: missing BSC_RPC_URL env");
-    throw new Error("Missing BSC_RPC_URL");
-  }
-  return new JsonRpcProvider(rpc);
-}
-
-/* ------------------ GET /api/admin/deposits/verify-tx?hash=0x... ------------------ */
-/**
- * Returns:
- * {
- *   found: true/false,
- *   status: "success"|"pending"|"failed"|"not_found",
- *   confirmations: number,
- *   blockNumber: number | null,
- *   meta: { gasUsed, cumulativeGasUsed, ... } | null
- * }
- */
-// GET /api/admin/deposits/verify-tx?hash=0x...
-// verbose verify-tx (drop-in replacement)
-router.get("/deposits/verify-tx", adminAuth, async (req, res) => {
-  const hash = String(req.query.hash || "").trim();
-  if (!hash) return res.status(400).json({ message: "hash required" });
-
-  // defensive: provider creation
-  let provider;
-  try {
-    provider = getProvider();
-  } catch (err) {
-    console.error("verify-tx: getProvider() failed:", err && err.stack ? err.stack : err);
-    return res.status(500).json({ message: "RPC provider not configured", detail: String(err?.message || err) });
-  }
-
-  // Try to fetch receipt
-  try {
-    console.info("verify-tx: querying txReceipt for", hash);
-    const receipt = await provider.getTransactionReceipt(hash);
-    if (!receipt) {
-      // try getTransaction
-      console.info("verify-tx: receipt not found, trying getTransaction");
-      try {
-        const tx = await provider.getTransaction(hash);
-        if (!tx) {
-          console.info("verify-tx: tx not found at all");
-          return res.json({ found: false, status: "not_found" });
-        } else {
-          console.info("verify-tx: tx found but not mined");
-          return res.json({ found: true, status: "pending", confirmations: 0, blockNumber: null, meta: null });
-        }
-      } catch (txErr) {
-        console.error("verify-tx: provider.getTransaction error:", txErr && txErr.stack ? txErr.stack : txErr);
-        return res.status(500).json({ message: "Failed to query transaction", detail: String(txErr?.message || txErr) });
-      }
-    }
-
-    // receipt exists
-    try {
-      const latest = await provider.getBlockNumber();
-      const confs = Math.max(0, latest - (receipt.blockNumber || 0) + 1);
-      const success = receipt.status === 1;
-      const meta = {
-        gasUsed: receipt.gasUsed?.toString?.() || null,
-        cumulativeGasUsed: receipt.cumulativeGasUsed?.toString?.() || null,
-        logsCount: receipt.logs?.length ?? 0,
-      };
-      console.info("verify-tx: receipt processed", { hash, block: receipt.blockNumber, confirmations: confs, success });
-      return res.json({
-        found: true,
-        status: success ? "success" : "failed",
-        confirmations: confs,
-        blockNumber: receipt.blockNumber,
-        meta,
-      });
-    } catch (procErr) {
-      console.error("verify-tx: processing receipt failed:", procErr && procErr.stack ? procErr.stack : procErr);
-      return res.status(500).json({ message: "Failed to process receipt", detail: String(procErr?.message || procErr) });
-    }
-  } catch (outerErr) {
-    console.error("verify-tx: outer error:", outerErr && outerErr.stack ? outerErr.stack : outerErr);
-    return res.status(500).json({ message: "Internal verify error", detail: String(outerErr?.message || outerErr) });
-  }
-});
-
-
-/* ------------------ POST /api/admin/deposits/manual (enhanced) ------------------ */
-// Replace your existing handler with this updated one
 router.post("/deposits/manual", adminAuth, async (req, res) => {
   try {
     if (!Deposit) return res.status(500).json({ message: "Deposit model missing" });
@@ -384,11 +387,11 @@ router.post("/deposits/manual", adminAuth, async (req, res) => {
       currency = "USDT",
       note = "",
       method = "manual",
-      txHash,   // note: client may send `txnHash` or `txHash`. we'll normalize below.
+      txHash,   // accept txHash
       txMeta,
     } = req.body || {};
 
-    // accept either txHash or txnHash in body
+    // accept either txHash or txnHash in body for backward compatibility
     const hashFromBody = txHash || req.body?.txnHash || null;
 
     if (!userId) return res.status(400).json({ message: "userId required" });
@@ -402,11 +405,10 @@ router.post("/deposits/manual", adminAuth, async (req, res) => {
     // Normalize txHash
     const hash = hashFromBody ? String(hashFromBody).trim() : null;
 
-    // If txHash provided -> check existing deposit to enforce idempotency (search by DB field txHash)
+    // Idempotency: if txHash already exists
     if (hash) {
       const existing = await Deposit.findOne({ txHash: hash }).lean();
       if (existing) {
-        // If metadata mismatch -> require manual review
         if (String(existing.userId) !== String(userId) || Number(existing.amount) !== amt) {
           return res.status(422).json({
             message: "txHash already used with different user or amount — manual review required",
@@ -414,13 +416,9 @@ router.post("/deposits/manual", adminAuth, async (req, res) => {
             attempted: { userId, amount: amt },
           });
         }
-
-        // If already confirmed -> don't create again
         if (existing.status === "confirmed") {
           return res.status(409).json({ message: "Deposit with this txHash already processed", deposit: existing });
         }
-
-        // If pending (or other) -> return existing to avoid duplicate
         return res.status(200).json({ message: "Deposit with this txHash already exists", deposit: existing });
       }
     }
@@ -429,16 +427,13 @@ router.post("/deposits/manual", adminAuth, async (req, res) => {
     let initialStatus = "confirmed";
     let noteSuffix = "";
     if (hash) {
-      // try to verify on-chain
       try {
-        const provider = getProvider(); // must exist and return JsonRpcProvider
+        const provider = getProvider();
         const receipt = await provider.getTransactionReceipt(hash);
         if (!receipt) {
-          // tx not mined / not found -> set pending and flag
           initialStatus = "pending";
           noteSuffix = " | tx not mined or not found";
         } else {
-          // mined -> check status
           if (receipt.status === 1) {
             initialStatus = "confirmed";
             noteSuffix = ` | tx confirmed (block ${receipt.blockNumber})`;
@@ -453,7 +448,6 @@ router.post("/deposits/manual", adminAuth, async (req, res) => {
         noteSuffix = " | tx verify error";
       }
     } else {
-      // no txHash -> default behavior: immediately confirm (you can change to 'pending' if you prefer)
       initialStatus = "confirmed";
     }
 
@@ -472,12 +466,10 @@ router.post("/deposits/manual", adminAuth, async (req, res) => {
       txMeta: txMeta || null,
     };
 
-    // Attempt to insert — race conditions handled by catching duplicate-key
     let created;
     try {
       created = await Deposit.create(depObj);
     } catch (e) {
-      // duplicate-key (race) — find the existing and return it
       if (e && (e.code === 11000 || e.code === 11001)) {
         const existing = await Deposit.findOne({ txHash: depObj.txHash }).lean();
         return res.status(409).json({ message: "Duplicate txHash (insert prevented)", deposit: existing });
@@ -485,7 +477,6 @@ router.post("/deposits/manual", adminAuth, async (req, res) => {
       throw e;
     }
 
-    // credit only if confirmed
     if (initialStatus === "confirmed") {
       try {
         await User.updateOne({ userId }, { $inc: { totalEarned: amt } });
@@ -499,7 +490,6 @@ router.post("/deposits/manual", adminAuth, async (req, res) => {
       }
       return res.status(201).json({ message: "Manual deposit created & credited.", deposit: created });
     } else {
-      // deposit created but not credited — admin must review/confirm later
       return res.status(201).json({ message: "Manual deposit created (pending/flagged). Verify tx or confirm later.", deposit: created });
     }
   } catch (e) {
@@ -516,7 +506,6 @@ router.get("/deposits/summary", adminAuth, async (_req, res) => {
       return res.json({ total: 0, count: 0 });
     }
 
-    // Use aggregation but coerce amount to number to avoid type issues
     const pipeline = [
       { $project: { amount: { $toDouble: { $ifNull: ["$amount", 0] } } } },
       { $group: { _id: null, total: { $sum: "$amount" }, count: { $sum: 1 } } },
@@ -529,9 +518,7 @@ router.get("/deposits/summary", adminAuth, async (_req, res) => {
 
     return res.json({ total, count });
   } catch (e) {
-    // detailed logging for Railway/Heroku etc.
     console.error("admin/deposits/summary error:", e && e.stack ? e.stack : e);
-    // return safe response so frontend doesn't blow up
     res.status(500).json({ message: "Deposit summary error", detail: String(e.message || e) });
   }
 });
@@ -817,3 +804,5 @@ router.post("/withdrawals/:id/mark-paid", adminAuth, async (req, res) => {
 });
 
 module.exports = router;
+
+ 
