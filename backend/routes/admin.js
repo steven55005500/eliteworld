@@ -281,17 +281,18 @@ router.post("/deposits/:id/reject", adminAuth, async (req, res) => {
   }
 });
 
-/* ------------------ POST /api/admin/deposits/manual ------------------ */
-/**
- * Create a manual deposit record and immediately confirm it (and credit user).
- * Body: { userId, amount, currency?, note?, method? }
- * - method defaults to 'manual'
- * - deposit created with status: confirmed, processedAt set
- */
-
-
+/* ------------------ POST /api/admin/deposits/manual (enhanced) ------------------ */
 /* ------------------ CHAIN / PROVIDER HELPERS (add if not present) ------------------ */
- 
+
+/* Provider helper for rpc calls */
+function getProvider() {
+  const rpc = process.env.BSC_RPC_URL;
+  if (!rpc) {
+    console.error("verify-tx/getProvider: missing BSC_RPC_URL env");
+    throw new Error("Missing BSC_RPC_URL");
+  }
+  return new JsonRpcProvider(rpc);
+}
 
 /* ------------------ GET /api/admin/deposits/verify-tx?hash=0x... ------------------ */
 /**
@@ -310,36 +311,29 @@ router.get("/deposits/verify-tx", adminAuth, async (req, res) => {
     const hash = String(req.query.hash || "").trim();
     if (!hash) return res.status(400).json({ message: "hash required" });
 
-    // provider helper - adapt if your getProvider() is named differently
-    if (typeof getProvider !== "function") {
-      console.error("verify-tx: getProvider() helper is not defined");
-      return res.status(500).json({ message: "Server misconfiguration: provider helper missing" });
+    let provider;
+    try {
+      provider = getProvider();
+    } catch (e) {
+      return res.status(500).json({ message: "RPC provider not configured", detail: e.message });
     }
 
-    const provider = getProvider();
-    if (!provider) {
-      console.error("verify-tx: getProvider() returned falsy provider");
-      return res.status(500).json({ message: "Server misconfiguration: provider unavailable" });
-    }
-
-    // Try fetch receipt first (fast if mined)
+    // 1) Try receipt first (most reliable)
     let receipt = null;
     try {
       receipt = await provider.getTransactionReceipt(hash);
     } catch (rErr) {
       console.error("verify-tx: getTransactionReceipt failed:", String(rErr));
-      // we continue to attempt getTransaction below — sometimes providers throw for bad input
+      // continue to try getTransaction below
     }
 
-    // If no receipt, try to fetch transaction (may exist but not mined)
+    // 2) If no receipt -> try getTransaction (may be unmined)
     if (!receipt) {
       try {
         const tx = await provider.getTransaction(hash);
         if (!tx) {
-          // not found at all
           return res.json({ found: false, status: "not_found" });
         }
-        // tx exists but not mined yet
         return res.json({ found: true, status: "pending", confirmations: 0, blockNumber: null, meta: null });
       } catch (tErr) {
         console.error("verify-tx: getTransaction failed:", String(tErr));
@@ -347,7 +341,7 @@ router.get("/deposits/verify-tx", adminAuth, async (req, res) => {
       }
     }
 
-    // If we have a receipt — compute confirmations
+    // 3) Receipt exists -> compute confirmations & meta
     try {
       const latest = await provider.getBlockNumber();
       const confs = Math.max(0, latest - (receipt.blockNumber || 0) + 1);
@@ -374,9 +368,6 @@ router.get("/deposits/verify-tx", adminAuth, async (req, res) => {
   }
 });
 
-
-
-
 /* ------------------ POST /api/admin/deposits/manual (enhanced) ------------------ */
 // Replace your existing handler with this updated one
 router.post("/deposits/manual", adminAuth, async (req, res) => {
@@ -390,9 +381,12 @@ router.post("/deposits/manual", adminAuth, async (req, res) => {
       currency = "USDT",
       note = "",
       method = "manual",
-      txnHash,
+      txHash,   // note: client may send `txnHash` or `txHash`. we'll normalize below.
       txMeta,
     } = req.body || {};
+
+    // accept either txHash or txnHash in body
+    const hashFromBody = txHash || req.body?.txnHash || null;
 
     if (!userId) return res.status(400).json({ message: "userId required" });
     const amt = Number(amount || 0);
@@ -402,17 +396,17 @@ router.post("/deposits/manual", adminAuth, async (req, res) => {
     const user = await User.findOne({ userId }).select("userId name email").lean();
     if (!user) return res.status(404).json({ message: "User not found" });
 
-    // Normalize txnHash
-    const hash = txnHash ? String(txnHash).trim() : null;
+    // Normalize txHash
+    const hash = hashFromBody ? String(hashFromBody).trim() : null;
 
-    // If txnHash provided -> check existing deposit to enforce idempotency
+    // If txHash provided -> check existing deposit to enforce idempotency (search by DB field txHash)
     if (hash) {
-      const existing = await Deposit.findOne({ txnHash: hash }).lean();
+      const existing = await Deposit.findOne({ txHash: hash }).lean();
       if (existing) {
         // If metadata mismatch -> require manual review
         if (String(existing.userId) !== String(userId) || Number(existing.amount) !== amt) {
           return res.status(422).json({
-            message: "TxHash already used with different user or amount — manual review required",
+            message: "txHash already used with different user or amount — manual review required",
             existing,
             attempted: { userId, amount: amt },
           });
@@ -428,7 +422,7 @@ router.post("/deposits/manual", adminAuth, async (req, res) => {
       }
     }
 
-    // Decide initial status depending on txnHash verification
+    // Decide initial status depending on txHash verification
     let initialStatus = "confirmed";
     let noteSuffix = "";
     if (hash) {
@@ -439,7 +433,7 @@ router.post("/deposits/manual", adminAuth, async (req, res) => {
         if (!receipt) {
           // tx not mined / not found -> set pending and flag
           initialStatus = "pending";
-          noteSuffix = " | txn not mined or not found";
+          noteSuffix = " | tx not mined or not found";
         } else {
           // mined -> check status
           if (receipt.status === 1) {
@@ -456,7 +450,7 @@ router.post("/deposits/manual", adminAuth, async (req, res) => {
         noteSuffix = " | tx verify error";
       }
     } else {
-      // no txnHash -> default behavior: immediately confirm (you can change to 'pending' if you prefer)
+      // no txHash -> default behavior: immediately confirm (you can change to 'pending' if you prefer)
       initialStatus = "confirmed";
     }
 
@@ -471,7 +465,7 @@ router.post("/deposits/manual", adminAuth, async (req, res) => {
       processedAt: initialStatus === "confirmed" ? now : null,
       createdAt: now,
       adminCreated: req.admin?.email || "admin",
-      txnHash: hash,
+      txHash: hash,
       txMeta: txMeta || null,
     };
 
@@ -482,8 +476,8 @@ router.post("/deposits/manual", adminAuth, async (req, res) => {
     } catch (e) {
       // duplicate-key (race) — find the existing and return it
       if (e && (e.code === 11000 || e.code === 11001)) {
-        const existing = await Deposit.findOne({ txnHash: depObj.txnHash }).lean();
-        return res.status(409).json({ message: "Duplicate txnHash (insert prevented)", deposit: existing });
+        const existing = await Deposit.findOne({ txHash: depObj.txHash }).lean();
+        return res.status(409).json({ message: "Duplicate txHash (insert prevented)", deposit: existing });
       }
       throw e;
     }
@@ -511,8 +505,7 @@ router.post("/deposits/manual", adminAuth, async (req, res) => {
   }
 });
 
-
- /* ------------------ GET /api/admin/deposits/summary (robust) ------------------ */
+/* ------------------ GET /api/admin/deposits/summary (robust) ------------------ */
 router.get("/deposits/summary", adminAuth, async (_req, res) => {
   try {
     if (!Deposit) {
@@ -539,7 +532,6 @@ router.get("/deposits/summary", adminAuth, async (_req, res) => {
     res.status(500).json({ message: "Deposit summary error", detail: String(e.message || e) });
   }
 });
-
 
 /* ------------------ GET /api/admin/roi/summary ------------------ */
 router.get("/roi/summary", adminAuth, async (_req, res) => {
@@ -597,7 +589,6 @@ router.post("/roi/run", adminAuth, async (_req, res) => {
 });
 
 /* ------------------ WITHDRAWALS LIST & ACTIONS ------------------ */
-// GET /api/admin/withdrawals?status=pending&page=1&limit=20&q=
 router.get("/withdrawals", adminAuth, async (req, res) => {
   try {
     if (!Withdrawal) return res.json({ items: [], total: 0, page: 1, limit: 20 });
