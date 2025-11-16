@@ -1,30 +1,22 @@
 import React, { useState } from "react";
 import { Link, useLocation } from "react-router-dom";
 
+/** Helper: build query path with params */
 function buildQueryPath(base, params = {}) {
-  const keys = Object.keys(params).filter(
-    (k) => params[k] !== undefined && params[k] !== ""
-  );
+  const keys = Object.keys(params).filter((k) => params[k] !== undefined && params[k] !== "");
   if (keys.length === 0) return base;
-  const q = keys
-    .map((k) => `${encodeURIComponent(k)}=${encodeURIComponent(params[k])}`)
-    .join("&");
+  const q = keys.map((k) => `${encodeURIComponent(k)}=${encodeURIComponent(params[k])}`).join("&");
   return `${base}?${q}`;
 }
 
 /**
- * Sidebar (desktop behaves like mobile drawer)
- *
  * Props:
- *  - open (bool)       : whether drawer is open (overlay + drawer visible)
- *  - onToggle()        : toggle open/close (parent should flip open)
- *  - onClose()         : explicit close action (parent can set open=false)
- *
- * Behavior:
- *  - open === true  -> overlay + slide-in drawer shown (same for desktop & mobile)
- *  - open === false -> collapsed rail is visible on md+ (desktop compact rail)
+ *  - open (bool)      : whether drawer is visible (translate-x-0)
+ *  - onToggle()       : toggle handler (parent decides mobile vs desktop)
+ *  - onClose()        : close mobile drawer
+ *  - showOverlay(bool): whether to render the dark overlay (only for mobile)
  */
-export default function Sidebar({ open = false, onToggle = () => {}, onClose = () => {} }) {
+export default function Sidebar({ open = false, onToggle = () => {}, onClose = () => {}, showOverlay = false }) {
   const loc = useLocation();
 
   const [depositsOpen, setDepositsOpen] = useState(() => {
@@ -68,22 +60,10 @@ export default function Sidebar({ open = false, onToggle = () => {}, onClose = (
     );
   };
 
-  // Collapsed rail shown when open === false on md+
+  /* Collapsed rail shown when sidebar is closed on md+ */
   const CollapsedRail = () => (
-    <div
-      className="fixed left-0 top-0 h-screen z-30 bg-white border-r hidden md:flex flex-col items-center py-4 w-16"
-      aria-hidden
-    >
+    <div className="fixed left-0 top-0 h-screen z-30 bg-white border-r hidden md:flex flex-col items-center py-4 w-16" aria-hidden>
       <div className="mb-4 text-sm font-bold">EW</div>
-       <button
-        onClick={() => {
-          onToggle(); // expand to full drawer
-        }}
-        className="mt-auto mb-4 px-2 py-1 text-xs rounded bg-gray-100 hover:bg-gray-200"
-        aria-label="Open sidebar"
-      >
-        ☰
-      </button>
 
       <nav className="flex-1 space-y-2 mt-6">
         {links.map((l) => (
@@ -91,7 +71,7 @@ export default function Sidebar({ open = false, onToggle = () => {}, onClose = (
             key={l.to}
             to={l.to}
             onClick={() => {
-              onClose();
+              try { onClose(); } catch {}
             }}
             className="block text-center px-2 py-2 hover:bg-gray-100 rounded"
             title={l.label}
@@ -99,6 +79,16 @@ export default function Sidebar({ open = false, onToggle = () => {}, onClose = (
             <div className="text-lg">{l.icon}</div>
           </Link>
         ))}
+
+        <button
+          onClick={() => {
+            try { onToggle(); } catch {}
+          }}
+          className="mt-auto mb-4 px-2 py-1 text-xs rounded bg-gray-100 hover:bg-gray-200"
+          aria-label="Open sidebar"
+        >
+          ☰
+        </button>
 
         <button
           onClick={() => {
@@ -110,48 +100,52 @@ export default function Sidebar({ open = false, onToggle = () => {}, onClose = (
           <div>💳</div>
         </button>
       </nav>
-
-      
     </div>
   );
 
   return (
     <>
-      {/* OVERLAY (visible when open) */}
+      {/* Persistent hamburger (always visible) */}
+      <button
+        aria-label="Toggle sidebar"
+        onClick={(e) => {
+          e.stopPropagation();
+          try { onToggle(); } catch {}
+        }}
+        style={{ zIndex: 9999 }}
+        className="fixed left-3 top-3 p-2 rounded bg-white shadow-md hover:bg-gray-100 focus:outline-none"
+      >
+        <span className="text-lg">☰</span>
+      </button>
+
+      {/* Overlay: only when showOverlay=true (mobile drawer open) */}
       <div
         className={`fixed inset-0 z-40 bg-black transition-opacity ${
-          open ? "opacity-50 visible pointer-events-auto" : "opacity-0 invisible pointer-events-none"
+          showOverlay ? "opacity-50 visible pointer-events-auto" : "opacity-0 invisible pointer-events-none"
         }`}
         onClick={() => {
-          // clicking overlay closes drawer
-          try {
-            onClose();
-          } catch {}
-          try {
-            onToggle();
-          } catch {}
+          try { onClose(); } catch {}
         }}
-        aria-hidden={!open}
+        aria-hidden={!showOverlay}
       />
 
-      {/* DRAWER: used for both desktop (when open) and mobile */}
+      {/* Drawer: translate in when open; on desktop it will also be translate in when sidebarOpen */}
       <aside
         className={`fixed left-0 top-0 bottom-0 z-50 bg-white shadow transform transition-transform duration-200
           ${open ? "translate-x-0 w-64" : "-translate-x-full md:-translate-x-full md:w-64"}`}
         role="navigation"
         aria-label="Admin sidebar"
       >
-        {/* Header: brand + toggle/close */}
+        {/* Header */}
         <div className="flex items-center gap-3 px-4 py-4 border-b">
           <div className="text-lg font-bold">EliteWorld Admin</div>
 
-          {/* Desktop collapse button (visible on md+) */}
+          {/* Desktop collapse button */}
           <button
             type="button"
             onClick={(e) => {
               e.stopPropagation();
-              // collapse to compact rail (parent should set open=false)
-              onToggle();
+              try { onToggle(); } catch {}
             }}
             className="ml-auto hidden md:inline-flex items-center gap-2 px-3 py-1 rounded hover:bg-gray-100"
             title="Collapse sidebar"
@@ -165,8 +159,7 @@ export default function Sidebar({ open = false, onToggle = () => {}, onClose = (
             type="button"
             onClick={(e) => {
               e.stopPropagation();
-              onClose();
-              onToggle();
+              try { onClose(); } catch {}
             }}
             className="ml-auto md:hidden px-2 py-1 rounded hover:bg-gray-100"
             title="Close sidebar"
@@ -180,12 +173,7 @@ export default function Sidebar({ open = false, onToggle = () => {}, onClose = (
           <Link
             to="/admin/deposits/manual"
             onClick={() => {
-              try {
-                onClose();
-              } catch {}
-              try {
-                onToggle();
-              } catch {}
+              try { onClose(); } catch {}
             }}
             className="flex items-center gap-2 px-3 py-2 bg-blue-600 text-white rounded"
           >
@@ -202,16 +190,9 @@ export default function Sidebar({ open = false, onToggle = () => {}, onClose = (
                   key={link.to}
                   to={link.to}
                   onClick={() => {
-                    try {
-                      onClose();
-                    } catch {}
-                    try {
-                      onToggle();
-                    } catch {}
+                    try { onClose(); } catch {}
                   }}
-                  className={`flex items-center gap-3 px-3 py-2 rounded hover:bg-gray-100 ${
-                    active ? "bg-gray-100 font-medium" : ""
-                  }`}
+                  className={`flex items-center gap-3 px-3 py-2 rounded hover:bg-gray-100 ${active ? "bg-gray-100 font-medium" : ""}`}
                 >
                   <span className="text-lg">{link.icon}</span>
                   <span>{link.label}</span>
@@ -241,12 +222,7 @@ export default function Sidebar({ open = false, onToggle = () => {}, onClose = (
                     key={s.to}
                     to={s.to}
                     onClick={() => {
-                      try {
-                        onClose();
-                      } catch {}
-                      try {
-                        onToggle();
-                      } catch {}
+                      try { onClose(); } catch {}
                     }}
                     className="block px-2 py-1 rounded hover:bg-gray-100"
                   >

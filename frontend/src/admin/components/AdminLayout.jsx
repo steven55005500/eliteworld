@@ -1,11 +1,11 @@
-// src/admin/AdminLayout.jsx
-import React, { useState, useEffect } from "react";
+import React, { useEffect, useState } from "react";
 import { Outlet } from "react-router-dom";
 import Sidebar from "../components/Sidebar";
 
 export default function AdminLayout() {
-  // Persist open state (desktop) in localStorage
   const LS_KEY = "admin_sidebar_open_v1";
+
+  // desktop persistent open/collapse
   const [sidebarOpen, setSidebarOpen] = useState(() => {
     try {
       const v = localStorage.getItem(LS_KEY);
@@ -15,8 +15,13 @@ export default function AdminLayout() {
     }
   });
 
-  // Mobile drawer state: when true the mobile drawer is visible
+  // mobile drawer open
   const [mobileOpen, setMobileOpen] = useState(false);
+
+  // isMobile (tracks window width) so we can decide overlay vs persistent
+  const [isMobile, setIsMobile] = useState(
+    typeof window !== "undefined" ? window.innerWidth < 768 : false
+  );
 
   useEffect(() => {
     try {
@@ -24,21 +29,41 @@ export default function AdminLayout() {
     } catch {}
   }, [sidebarOpen]);
 
+  useEffect(() => {
+    const onResize = () => setIsMobile(window.innerWidth < 768);
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+
+  // Toggle: if mobile -> open/close mobile drawer; else toggle desktop collapse
+  const handleToggle = () => {
+    if (isMobile) {
+      setMobileOpen((s) => !s);
+    } else {
+      setSidebarOpen((s) => !s);
+    }
+  };
+
+  const handleCloseMobile = () => setMobileOpen(false);
+
+  // drawerOpen determines whether the drawer (aside) is translated-in (for both mobile+desktop)
+  const drawerOpen = isMobile ? mobileOpen : sidebarOpen;
+
+  // content margin: only shift on md+ (desktop) according to desktop sidebar state
+  const contentMarginClass = sidebarOpen ? "md:ml-64" : "md:ml-16";
+
   return (
-    <div className="min-h-screen bg-gray-50 text-gray-900">
-      {/* Sidebar: controlled by layout */}
+    <div className="min-h-screen p-1 bg-gray-50 text-gray-900 flex">
       <Sidebar
-        open={sidebarOpen || mobileOpen}            // open true shows drawer on mobile too
-        onToggle={() => setSidebarOpen((s) => !s)}  // toggles persistent desktop collapsed state
-        onClose={() => setMobileOpen(false)}        // called to close mobile drawer
+        open={drawerOpen}
+        onToggle={handleToggle}
+        onClose={handleCloseMobile}
+        showOverlay={isMobile && mobileOpen} // overlay only when mobile drawer is open
       />
 
-      {/* Topbar: keep small header with hamburger for mobile */}
-      <div className={`transition-all duration-200 ease-in-out ${sidebarOpen ? "md:ml-64" : "md:ml-16"} ml-0`}>
-        
-
-        {/* Page content */}
-        <main className="p- min-h-[calc(100vh-64px)]">
+      {/* Page Wrapper: apply md margin so content sits to the right of the sidebar on desktop */}
+      <div className={`flex-1 w-full transition-all duration-200 ease-in-out ${contentMarginClass} ml-0`}>
+        <main className="p-4 min-h-[calc(100vh-64px)]">
           <Outlet />
         </main>
 
