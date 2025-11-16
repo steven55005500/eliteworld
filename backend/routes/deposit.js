@@ -2,6 +2,7 @@
 const express = require("express");
 const crypto = require("crypto");
 const router = express.Router();
+const mongoose = require("mongoose");
 
 const User = require("../models/User");
 const Deposit = require("../models/Deposit");
@@ -164,11 +165,6 @@ router.get("/status", auth, async (req, res) => {
  * POST /api/deposit/finalize
  * Body: { ref }
  * Resp: same payload as /create (credit summary)
- */
-/**
- * POST /api/deposit/finalize
- * Body: { ref }
- * Resp: same payload as /create (credit summary)
  *
  * Robust: if Pending is already deleted but Deposit exists (ref), treat as success.
  */
@@ -237,35 +233,87 @@ router.post("/finalize", auth, async (req, res) => {
     const priorDeposits = await Deposit.countDocuments({ userId: user.userId });
     const preSettle = await settleUserLots(user);
 
-    // IMPORTANT: store ref on Deposit so frontend/backend can find deposits by ref
-    await Deposit.create({
-      userId: user.userId,
-      ref: pending.ref,
-      amount: Math.round((num || 0) * 1e4) / 1e4,
-      network: pending.network,
-      txHash: pending.txHash,
-    });
+    // Use Mongo transaction to atomically create deposit + credit user + referrals + lots + delete pending
+    let session = null;
+    try {
+      session = await mongoose.startSession();
+      session.startTransaction();
 
-    await payReferralOnDeposit(user, num, { priorDeposits });
+      // create deposit (credited false initially)
+      const createdArr = await Deposit.create([{
+        userId: user.userId,
+        ref: pending.ref,
+        amount: Math.round((num || 0) * 1e4) / 1e4,
+        network: pending.network,
+        txHash: pending.txHash,
+        credited: false,
+        status: "pending",
+        createdAt: new Date(),
+      }], { session });
 
-    user.tradePower = Math.round((preTP + num) * 1e4) / 1e4;
-    makeNewLotForDeposit(user, num, { baseTP: preTP });
+      const depositDoc = createdArr[0];
 
-    await user.save();
-    await Pending.deleteOne({ _id: pending._id });
+      // credit user balance
+      if (Number(num || 0) > 0) {
+        await User.updateOne({ userId: user.userId }, { $inc: { totalEarned: Number(num || 0) } }, { session });
+      }
+
+      // run referral payouts (try to pass session if implementation supports it)
+      try {
+        await payReferralOnDeposit(user, num, { priorDeposits, session });
+      } catch (refErr) {
+        // if referral function isn't session-aware it might throw; propagate to abort transaction
+        console.error("payReferralOnDeposit failed inside transaction:", refErr);
+        throw refErr;
+      }
+
+      // update deposit as confirmed & credited
+      await Deposit.updateOne({ _id: depositDoc._id }, {
+        $set: {
+          status: "confirmed",
+          credited: true,
+          creditedAt: new Date(),
+          processedAt: new Date(),
+          adminConfirmedBy: "scanner",
+          adminConfirmedAt: new Date(),
+        }
+      }, { session });
+
+      // update user trade power and create lot
+      user.tradePower = Math.round((preTP + num) * 1e4) / 1e4;
+      makeNewLotForDeposit(user, num, { baseTP: preTP });
+      await user.save({ session });
+
+      // delete pending
+      await Pending.deleteOne({ _id: pending._id }, { session });
+
+      await session.commitTransaction();
+      session.endSession();
+    } catch (txErr) {
+      if (session) {
+        try { await session.abortTransaction(); session.endSession(); } catch (_) {}
+      }
+      console.error("Finalize transaction failed:", txErr);
+      // Bubble error so outer catch will return 500
+      throw txErr;
+    }
+
+    // After successful transaction, return success payload (fresh user)
+    const freshUser = await User.findOne({ userId: req.user.userId });
+    const lots = (freshUser?.roiLots || []).map(lotView);
 
     return res.json({
       success: true,
       message: `✅ Deposit successful! +$${num.toFixed(2)} TP and a 20-day lot opened.`,
-      tradePower: Number(user.tradePower.toFixed(2)),
-      totalEarned: Number((user.totalEarned || 0).toFixed(2)),
+      tradePower: Number(freshUser.tradePower.toFixed(2)),
+      totalEarned: Number((freshUser.totalEarned || 0).toFixed(2)),
       creditedOnSettle: preSettle.totalCredited,
-      lastSettlement: user.lastSettlement,
-      lots: (user.roiLots || []).map(lotView),
+      lastSettlement: freshUser.lastSettlement,
+      lots,
     });
   } catch (e) {
     console.error("finalize error:", e);
-    return res.status(500).json({ message: "finalize failed" });
+    return res.status(500).json({ message: "finalize failed", detail: String(e?.message || e) });
   }
 });
 
