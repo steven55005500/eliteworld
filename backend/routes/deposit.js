@@ -173,16 +173,13 @@ router.post("/finalize", auth, async (req, res) => {
     const { ref } = req.body || {};
     if (!ref) return res.status(400).json({ message: "ref required" });
 
-    // 1) Try find pending first
-    let pending = await Pending.findOne({ ref, userId: req.user.userId });
-
-    // 2) If no pending, maybe scanner already finalized — check Deposit
+    // 1) find pending for this user
+    const pending = await Pending.findOne({ ref, userId: req.user.userId });
     if (!pending) {
+      // maybe already finalized -> try deposit by ref
       const existing = await Deposit.findOne({ ref, userId: req.user.userId }).lean();
-      if (existing) {
-        // Already finalized earlier — return the same success payload shape
+      if (existing && existing.credited) {
         const user = await User.findOne({ userId: req.user.userId });
-        const lots = (user?.roiLots || []).map(lotView);
         return res.json({
           success: true,
           message: `✅ Deposit already finalized.`,
@@ -190,16 +187,15 @@ router.post("/finalize", auth, async (req, res) => {
           totalEarned: Number((user.totalEarned || 0).toFixed(2)),
           creditedOnSettle: 0,
           lastSettlement: user.lastSettlement,
-          lots,
+          lots: (user?.roiLots || []).map(lotView),
         });
       }
-
-      // Optional: maybe frontend has txHash only
+      // if deposit exists but not credited, we fall through to error (not found)
+      // optional: allow finalize by txHash if provided
       if (req.body.txHash) {
         const byTx = await Deposit.findOne({ txHash: req.body.txHash, userId: req.user.userId }).lean();
-        if (byTx) {
+        if (byTx && byTx.credited) {
           const user = await User.findOne({ userId: req.user.userId });
-          const lots = (user?.roiLots || []).map(lotView);
           return res.json({
             success: true,
             message: `✅ Deposit already finalized.`,
@@ -207,16 +203,14 @@ router.post("/finalize", auth, async (req, res) => {
             totalEarned: Number((user.totalEarned || 0).toFixed(2)),
             creditedOnSettle: 0,
             lastSettlement: user.lastSettlement,
-            lots,
+            lots: (user?.roiLots || []).map(lotView),
           });
         }
       }
-
-      // Nothing found -> not found
       return res.status(404).json({ message: "Not found" });
     }
 
-    // 3) If pending exists, make sure it's received
+    // 2) pending exists — check state
     if (pending.status === "expired") {
       return res.status(400).json({ message: "Session expired. Start again." });
     }
@@ -224,51 +218,37 @@ router.post("/finalize", auth, async (req, res) => {
       return res.status(400).json({ message: "Payment not received yet" });
     }
 
-    // 4) finalize as before
+    // 3) load user
     const user = await User.findOne({ userId: req.user.userId });
     if (!user) return res.status(404).json({ message: "User not found" });
 
-    const num = Number(pending.amount);
+    const num = Number(pending.amount || 0);
     const preTP = Number(user.tradePower || 0);
     const priorDeposits = await Deposit.countDocuments({ userId: user.userId });
     const preSettle = await settleUserLots(user);
 
-    // Use Mongo transaction to atomically create deposit + credit user + referrals + lots + delete pending
-    let session = null;
-    try {
-      session = await mongoose.startSession();
-      session.startTransaction();
+    // 4) Idempotency check — maybe txHash/ref already present (avoid double credit)
+    const existingByTx = pending.txHash ? await Deposit.findOne({ txHash: pending.txHash, userId: user.userId }) : null;
+    const existingByRef = await Deposit.findOne({ ref: pending.ref, userId: user.userId });
 
-      // create deposit (credited false initially)
-      const createdArr = await Deposit.create([{
-        userId: user.userId,
-        ref: pending.ref,
-        amount: Math.round((num || 0) * 1e4) / 1e4,
-        network: pending.network,
-        txHash: pending.txHash,
-        credited: false,
-        status: "pending",
-        createdAt: new Date(),
-      }], { session });
-
-      const depositDoc = createdArr[0];
-
-      // credit user balance
-      if (Number(num || 0) > 0) {
-        await User.updateOne({ userId: user.userId }, { $inc: { totalEarned: Number(num || 0) } }, { session });
+    if (existingByTx || existingByRef) {
+      // If already exists and credited, return success. If exists but not credited, try to mark credited safely.
+      const existing = existingByTx || existingByRef;
+      if (existing.credited) {
+        const freshUser = await User.findOne({ userId: user.userId });
+        return res.json({
+          success: true,
+          message: `✅ Deposit already finalized.`,
+          tradePower: Number(freshUser.tradePower.toFixed(2)),
+          totalEarned: Number((freshUser.totalEarned || 0).toFixed(2)),
+          creditedOnSettle: 0,
+          lastSettlement: freshUser.lastSettlement,
+          lots: (freshUser?.roiLots || []).map(lotView),
+        });
       }
 
-      // run referral payouts (try to pass session if implementation supports it)
-      try {
-        await payReferralOnDeposit(user, num, { priorDeposits, session });
-      } catch (refErr) {
-        // if referral function isn't session-aware it might throw; propagate to abort transaction
-        console.error("payReferralOnDeposit failed inside transaction:", refErr);
-        throw refErr;
-      }
-
-      // update deposit as confirmed & credited
-      await Deposit.updateOne({ _id: depositDoc._id }, {
+      // If found but not credited (edge-case), mark it confirmed & credit user once
+      await Deposit.updateOne({ _id: existing._id }, {
         $set: {
           status: "confirmed",
           credited: true,
@@ -277,30 +257,68 @@ router.post("/finalize", auth, async (req, res) => {
           adminConfirmedBy: "scanner",
           adminConfirmedAt: new Date(),
         }
-      }, { session });
+      });
 
-      // update user trade power and create lot
+      // credit user
+      if (Number(num) > 0) {
+        await User.updateOne({ userId: user.userId }, { $inc: { totalEarned: Number(num) } });
+      }
+
+      // pay referrals (best-effort)
+      try { await payReferralOnDeposit(user, num, { priorDeposits }); } catch (e) { console.error("Referral error:", e); }
+
+      // update tradePower + lots
       user.tradePower = Math.round((preTP + num) * 1e4) / 1e4;
       makeNewLotForDeposit(user, num, { baseTP: preTP });
-      await user.save({ session });
+      await user.save();
 
       // delete pending
-      await Pending.deleteOne({ _id: pending._id }, { session });
+      await Pending.deleteOne({ _id: pending._id });
 
-      await session.commitTransaction();
-      session.endSession();
-    } catch (txErr) {
-      if (session) {
-        try { await session.abortTransaction(); session.endSession(); } catch (_) {}
-      }
-      console.error("Finalize transaction failed:", txErr);
-      // Bubble error so outer catch will return 500
-      throw txErr;
+      const freshUser = await User.findOne({ userId: user.userId });
+      return res.json({
+        success: true,
+        message: `✅ Deposit finalized (existing record updated).`,
+        tradePower: Number(freshUser.tradePower.toFixed(2)),
+        totalEarned: Number((freshUser.totalEarned || 0).toFixed(2)),
+        creditedOnSettle: preSettle.totalCredited,
+        lastSettlement: freshUser.lastSettlement,
+        lots: (freshUser?.roiLots || []).map(lotView),
+      });
     }
 
-    // After successful transaction, return success payload (fresh user)
-    const freshUser = await User.findOne({ userId: req.user.userId });
-    const lots = (freshUser?.roiLots || []).map(lotView);
+    // 5) No existing deposit -> create and credit immediately (non-transactional hotfix)
+    const created = await Deposit.create({
+      userId: user.userId,
+      ref: pending.ref,
+      amount: Math.round((num || 0) * 1e4) / 1e4,
+      network: pending.network,
+      txHash: pending.txHash || null,
+      status: "confirmed",
+      credited: true,
+      creditedAt: new Date(),
+      processedAt: new Date(),
+      adminConfirmedBy: "scanner",
+      adminConfirmedAt: new Date(),
+    });
+
+    // credit user's totalEarned
+    if (Number(num) > 0) {
+      await User.updateOne({ userId: user.userId }, { $inc: { totalEarned: Number(num) } });
+    }
+
+    // referrals (best-effort)
+    try { await payReferralOnDeposit(user, num, { priorDeposits }); } catch (refErr) { console.error("payReferralOnDeposit failed:", refErr); }
+
+    // update tradePower + create lot
+    user.tradePower = Math.round((preTP + num) * 1e4) / 1e4;
+    makeNewLotForDeposit(user, num, { baseTP: preTP });
+    await user.save();
+
+    // delete pending
+    await Pending.deleteOne({ _id: pending._id });
+
+    const freshUser = await User.findOne({ userId: user.userId });
 
     return res.json({
       success: true,
@@ -309,7 +327,7 @@ router.post("/finalize", auth, async (req, res) => {
       totalEarned: Number((freshUser.totalEarned || 0).toFixed(2)),
       creditedOnSettle: preSettle.totalCredited,
       lastSettlement: freshUser.lastSettlement,
-      lots,
+      lots: (freshUser?.roiLots || []).map(lotView),
     });
   } catch (e) {
     console.error("finalize error:", e);
