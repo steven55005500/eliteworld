@@ -162,9 +162,10 @@ router.get("/deposits", adminAuth, async (req, res) => {
       ];
     }
 
-    if (status && ["pending", "confirmed", "rejected"].includes(status)) {
-      find.status = status;
-    }
+ if (status && ["pending", "on_chain_confirmed", "confirmed", "rejected"].includes(status)) {
+  find.status = status;
+}
+
 
     if (method && typeof method === "string") {
       // e.g., method=manual or method=onchain
@@ -313,44 +314,78 @@ router.get("/deposits/:id", adminAuth, async (req, res) => {
 });
 
 /* ------------------ POST /api/admin/deposits/:id/approve ------------------ */
+/* ------------------ POST /api/admin/deposits/:id/approve ------------------ */
 router.post("/deposits/:id/approve", adminAuth, async (req, res) => {
-  try {
-    if (!Deposit) return res.status(500).json({ message: "Deposit model missing" });
-    if (!User) return res.status(500).json({ message: "User model missing" });
+  const depositId = req.params.id;
+  const adminEmail = req.admin?.email || (process.env.ADMIN_EMAIL || "admin");
 
+  const session = await mongoose.startSession();
+  session.startTransaction();
+  try {
+    if (!Deposit) throw new Error("Deposit model missing");
+    if (!User) throw new Error("User model missing");
+
+    // Allow approving deposits that are pending OR on_chain_confirmed
     const d = await Deposit.findOneAndUpdate(
-      { _id: req.params.id, status: "pending" },
-      { $set: { status: "confirmed", processedAt: new Date(), note: "Confirmed by admin" } },
-      { new: true }
+      { _id: depositId, status: { $in: ["pending", "on_chain_confirmed"] } },
+      {
+        $set: {
+          status: "confirmed",
+          processedAt: new Date(),
+          note: "Confirmed by admin",
+          adminConfirmedBy: adminEmail,
+          adminConfirmedAt: new Date()
+        }
+      },
+      { new: true, session }
     );
 
     if (!d) {
-      const current = await Deposit.findById(req.params.id).lean();
-      if (!current) return res.status(404).json({ message: "Not found" });
-      return res.status(400).json({ message: `Cannot approve deposit in status ${current.status}` });
-    }
-
-    // credit user
-    try {
-      const amt = Number(d.amount || 0);
-      if (amt > 0) {
-        await User.updateOne({ userId: d.userId }, { $inc: { totalEarned: amt } });
+      const current = await Deposit.findById(depositId).lean();
+      if (!current) {
+        await session.abortTransaction();
+        session.endSession();
+        return res.status(404).json({ message: "Not found" });
       }
-    } catch (uErr) {
-      console.error("Failed to credit user after deposit confirm:", uErr);
-      return res.json({
-        message: "Deposit confirmed but failed to credit user balance.",
-        deposit: d,
-        userCreditError: String(uErr),
-      });
+      await session.commitTransaction();
+      session.endSession();
+      return res.status(400).json({ message: `Cannot approve deposit in status ${current.status}`, deposit: current });
     }
 
-    res.json({ message: "Deposit confirmed.", deposit: d });
-  } catch (e) {
-    console.error("admin/deposits approve error:", e);
-    res.status(500).json({ message: "Approve failed" });
+    // Idempotency: if already credited, return success (no double credit)
+    if (d.credited) {
+      await session.commitTransaction();
+      session.endSession();
+      return res.json({ message: "Already credited", deposit: d });
+    }
+
+    // Credit user (atomic)
+    const amt = Number(d.amount || 0);
+    if (amt > 0) {
+      const userUpdate = await User.updateOne(
+        { userId: d.userId },
+        { $inc: { totalEarned: amt } },
+        { session }
+      );
+    }
+
+    // mark deposit as credited
+    d.credited = true;
+    d.creditedAt = new Date();
+    await d.save({ session });
+
+    await session.commitTransaction();
+    session.endSession();
+
+    return res.json({ message: "Deposit confirmed and credited.", deposit: d });
+  } catch (err) {
+    await session.abortTransaction();
+    session.endSession();
+    console.error("admin/deposits approve error:", err);
+    return res.status(500).json({ message: "Approve failed", detail: String(err?.message || err) });
   }
 });
+
 
 /* ------------------ POST /api/admin/deposits/:id/reject ------------------ */
 router.post("/deposits/:id/reject", adminAuth, async (req, res) => {
@@ -376,6 +411,7 @@ router.post("/deposits/:id/reject", adminAuth, async (req, res) => {
 });
 
 /* ------------------ POST /api/admin/deposits/manual (enhanced) ------------------ */
+/* ------------------ POST /api/admin/deposits/manual (enhanced) ------------------ */
 router.post("/deposits/manual", adminAuth, async (req, res) => {
   try {
     if (!Deposit) return res.status(500).json({ message: "Deposit model missing" });
@@ -389,6 +425,7 @@ router.post("/deposits/manual", adminAuth, async (req, res) => {
       method = "manual",
       txHash,   // accept txHash
       txMeta,
+      autoCredit = false, // new: if true, attempt to credit Immediately (gateway/system says user already got dollars)
     } = req.body || {};
 
     // accept either txHash or txnHash in body for backward compatibility
@@ -424,7 +461,7 @@ router.post("/deposits/manual", adminAuth, async (req, res) => {
     }
 
     // Decide initial status depending on txHash verification
-    let initialStatus = "confirmed";
+    let initialStatus = "pending";
     let noteSuffix = "";
     if (hash) {
       try {
@@ -435,7 +472,8 @@ router.post("/deposits/manual", adminAuth, async (req, res) => {
           noteSuffix = " | tx not mined or not found";
         } else {
           if (receipt.status === 1) {
-            initialStatus = "confirmed";
+            // mark on-chain confirmed but DO NOT auto-credit unless autoCredit=true
+            initialStatus = "on_chain_confirmed";
             noteSuffix = ` | tx confirmed (block ${receipt.blockNumber})`;
           } else {
             initialStatus = "pending";
@@ -448,7 +486,8 @@ router.post("/deposits/manual", adminAuth, async (req, res) => {
         noteSuffix = " | tx verify error";
       }
     } else {
-      initialStatus = "confirmed";
+      // No txHash provided — keep as pending for manual review and admin confirm
+      initialStatus = "pending";
     }
 
     const now = new Date();
@@ -477,26 +516,57 @@ router.post("/deposits/manual", adminAuth, async (req, res) => {
       throw e;
     }
 
-    if (initialStatus === "confirmed") {
+    // If autoCredit flag is set (gateway/system claims user already got dollars),
+    // attempt atomic credit + mark as credited.
+    if (autoCredit) {
+      const session = await mongoose.startSession();
+      session.startTransaction();
       try {
-        await User.updateOne({ userId }, { $inc: { totalEarned: amt } });
-      } catch (uErr) {
-        console.error("Failed to credit user after manual deposit:", uErr);
-        return res.json({
-          message: "Deposit created but failed to credit user balance.",
+        const amtNum = Number(created.amount || 0);
+        if (amtNum > 0) {
+          await User.updateOne({ userId }, { $inc: { totalEarned: amtNum } }, { session });
+        }
+
+        // update deposit as credited & confirmed
+        created.credited = true;
+        created.creditedAt = new Date();
+        created.status = "confirmed";
+        created.processedAt = new Date();
+        created.adminConfirmedBy = req.admin?.email || "system:autoCredit";
+        created.adminConfirmedAt = new Date();
+        await created.save({ session });
+
+        await session.commitTransaction();
+        session.endSession();
+
+        return res.status(201).json({ message: "Manual deposit created & auto-credited.", deposit: created });
+      } catch (creditErr) {
+        await session.abortTransaction();
+        session.endSession();
+        console.error("Auto-credit failed:", creditErr);
+        // Fallthrough: return created deposit as pending / on_chain_confirmed for admin to review
+        return res.status(201).json({
+          message: "Deposit created but auto-credit failed. Admin review required.",
           deposit: created,
-          userCreditError: String(uErr),
+          autoCreditError: String(creditErr.message || creditErr),
         });
       }
-      return res.status(201).json({ message: "Manual deposit created & credited.", deposit: created });
-    } else {
-      return res.status(201).json({ message: "Manual deposit created (pending/flagged). Verify tx or confirm later.", deposit: created });
     }
+
+    // Default: do NOT auto-credit. Admin should approve to credit.
+    return res.status(201).json({
+      message:
+        created.status === "on_chain_confirmed"
+          ? "Manual deposit created (on-chain confirmed). Awaiting admin approval."
+          : "Manual deposit created (pending). Awaiting admin approval.",
+      deposit: created
+    });
   } catch (e) {
     console.error("admin/deposits manual create error:", e && e.stack ? e.stack : e);
     res.status(500).json({ message: "Manual deposit create failed", detail: String(e.message || e) });
   }
 });
+
 
 /* ------------------ GET /api/admin/deposits/summary (robust) ------------------ */
 router.get("/deposits/summary", adminAuth, async (_req, res) => {

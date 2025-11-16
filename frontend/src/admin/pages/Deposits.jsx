@@ -139,6 +139,7 @@ export default function DepositsPage() {
     const { depositId, type } = confirmAction;
     setErrMsg("");
     const prev = deposits;
+    // optimistic update: show status change immediately (will be replaced by server response)
     setDeposits((d) => d.map((it) => (it._id === depositId ? { ...it, status: type === "approve" ? "confirmed" : "rejected" } : it)));
     setConfirmAction(null);
 
@@ -147,6 +148,10 @@ export default function DepositsPage() {
       const res = await apiAdmin.post(path);
       const updated = res.data?.deposit ?? res.data;
       if (updated) setDeposits((d) => d.map((it) => (it._id === depositId ? { ...it, ...updated } : it)));
+      else {
+        // if server didn't return object, re-fetch list to be safe
+        fetchDeposits();
+      }
     } catch (err) {
       setDeposits(prev);
       console.error("action error", err);
@@ -193,6 +198,7 @@ export default function DepositsPage() {
             <select value={statusFilter} onChange={(e) => { setStatusFilter(e.target.value); setPage(1); }} className="border rounded px-3 py-2">
               <option value="all">All statuses</option>
               <option value="pending">Pending</option>
+              <option value="on_chain_confirmed">On-chain</option>
               <option value="confirmed">Confirmed</option>
               <option value="rejected">Rejected</option>
             </select>
@@ -234,33 +240,36 @@ export default function DepositsPage() {
               ) : deposits.length === 0 ? (
                 <tr><td colSpan={7} className="p-8 text-center text-gray-500">No deposits found.</td></tr>
               ) : (
-                deposits.map((d) => (
-                  <tr key={d._id} className="border-b last:border-b-0">
-                    <td className="px-4 py-3 text-sm">
-                      <div className="font-medium">{d.user?.name ?? d.userId ?? "—"}</div>
-                      <div className="text-xs text-gray-400">{d.user?.email ?? d.user ?? ""}</div>
-                    </td>
-                    <td className="px-4 py-3 text-sm">
-                      <div className="font-medium">{Number(d.amount || 0).toFixed(4)} {d.currency ?? "USDT"}</div>
-                      {d.network && <div className="text-xs text-gray-400">{d.network}</div>}
-                    </td>
-                    <td className="px-4 py-3 text-sm">{d.method ?? "onchain"}</td>
-                    <td className="px-4 py-3 text-sm"><div className="truncate max-w-xs">{d.txnId ?? d.ref ?? "—"}</div></td>
-                    <td className="px-4 py-3 text-sm"><StatusBadge status={d.status} /></td>
-                    <td className="px-4 py-3 text-sm">{fmtDate(d.createdAt ?? d.date ?? d.timestamp)}</td>
-                    <td className="px-4 py-3 text-sm text-right">
-                      <div className="flex items-center justify-end gap-2">
-                        <button onClick={() => openDetails(d._id)} className="px-3 py-1.5 text-sm rounded border hover:bg-gray-50">View</button>
-                        {d.status === "pending" && (
-                          <>
-                            <button onClick={() => triggerAction("approve", d._id)} className="px-3 py-1.5 text-sm rounded bg-green-600 text-white hover:bg-green-500">Approve</button>
-                            <button onClick={() => triggerAction("reject", d._id)} className="px-3 py-1.5 text-sm rounded bg-red-600 text-white hover:bg-red-500">Reject</button>
-                          </>
-                        )}
-                      </div>
-                    </td>
-                  </tr>
-                ))
+                deposits.map((d) => {
+                  const canApprove = !d.credited && (d.status === "pending" || d.status === "on_chain_confirmed");
+                  return (
+                    <tr key={d._id} className="border-b last:border-b-0">
+                      <td className="px-4 py-3 text-sm">
+                        <div className="font-medium">{d.user?.name ?? d.userId ?? "—"}</div>
+                        <div className="text-xs text-gray-400">{d.user?.email ?? d.user ?? ""}</div>
+                      </td>
+                      <td className="px-4 py-3 text-sm">
+                        <div className="font-medium">{Number(d.amount || 0).toFixed(4)} {d.currency ?? "USDT"}</div>
+                        {d.network && <div className="text-xs text-gray-400">{d.network}</div>}
+                      </td>
+                      <td className="px-4 py-3 text-sm">{d.method ?? "onchain"}</td>
+                      <td className="px-4 py-3 text-sm"><div className="truncate max-w-xs">{d.txnId ?? d.ref ?? "—"}</div></td>
+                      <td className="px-4 py-3 text-sm"><StatusBadge status={d.status} credited={d.credited} /></td>
+                      <td className="px-4 py-3 text-sm">{fmtDate(d.createdAt ?? d.date ?? d.timestamp)}</td>
+                      <td className="px-4 py-3 text-sm text-right">
+                        <div className="flex items-center justify-end gap-2">
+                          <button onClick={() => openDetails(d._id)} className="px-3 py-1.5 text-sm rounded border hover:bg-gray-50">View</button>
+                          {canApprove && (
+                            <>
+                              <button onClick={() => triggerAction("approve", d._id)} className="px-3 py-1.5 text-sm rounded bg-green-600 text-white hover:bg-green-500">Approve</button>
+                              <button onClick={() => triggerAction("reject", d._id)} className="px-3 py-1.5 text-sm rounded bg-red-600 text-white hover:bg-red-500">Reject</button>
+                            </>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })
               )}
             </tbody>
           </table>
@@ -292,11 +301,11 @@ export default function DepositsPage() {
               <div><div className="text-xs text-gray-500">User</div><div className="font-medium">{selectedDeposit.user?.name ?? selectedDeposit.userId}</div><div className="text-xs text-gray-400">{selectedDeposit.user?.email}</div></div>
               <div><div className="text-xs text-gray-500">Amount</div><div className="font-medium">{Number(selectedDeposit.amount || 0).toFixed(4)} {selectedDeposit.currency ?? "USDT"}</div></div>
               <div><div className="text-xs text-gray-500">Txn / Ref</div><div className="font-mono text-sm break-all">{selectedDeposit.txnId ?? selectedDeposit.ref}</div></div>
-              <div><div className="text-xs text-gray-500">Status</div><StatusBadge status={selectedDeposit.status} /></div>
+              <div><div className="text-xs text-gray-500">Status</div><StatusBadge status={selectedDeposit.status} credited={selectedDeposit.credited} /></div>
               {selectedDeposit.note && (<div><div className="text-xs text-gray-500">Note</div><div>{selectedDeposit.note}</div></div>)}
               <div><div className="text-xs text-gray-500">Raw payload</div><pre className="text-xs bg-gray-50 p-3 rounded overflow-auto max-h-40">{JSON.stringify(selectedDeposit, null, 2)}</pre></div>
               <div className="flex justify-end gap-2">
-                {selectedDeposit.status === "pending" && (
+                {(!selectedDeposit.credited) && (selectedDeposit.status === "pending" || selectedDeposit.status === "on_chain_confirmed") && (
                   <>
                     <button onClick={() => { setSelectedDeposit(null); triggerAction("approve", selectedDeposit._id); }} className="px-4 py-2 rounded bg-green-600 text-white">Approve</button>
                     <button onClick={() => { setSelectedDeposit(null); triggerAction("reject", selectedDeposit._id); }} className="px-4 py-2 rounded bg-red-600 text-white">Reject</button>
@@ -317,14 +326,19 @@ export default function DepositsPage() {
 }
 
 /* Helper components (StatusBadge, Modal, ConfirmDialog) — same as earlier */
-function StatusBadge({ status }) {
+function StatusBadge({ status, credited = false }) {
   const s = (status || "").toLowerCase();
   const mapping = {
     pending: { text: "Pending", cls: "bg-yellow-100 text-yellow-800" },
+    on_chain_confirmed: { text: "On-chain", cls: "bg-blue-100 text-blue-800" },
     confirmed: { text: "Confirmed", cls: "bg-green-100 text-green-800" },
     rejected: { text: "Rejected", cls: "bg-red-100 text-red-800" },
   };
-  const meta = mapping[s] ?? { text: status ?? "Unknown", cls: "bg-gray-100 text-gray-700" };
+  let meta = mapping[s] ?? { text: status ?? "Unknown", cls: "bg-gray-100 text-gray-700" };
+  // If already credited, show credited badge instead
+  if (credited) {
+    meta = { text: "Credited", cls: "bg-green-200 text-green-900" };
+  }
   return <span className={`px-2 py-0.5 rounded text-xs font-medium ${meta.cls}`}>{meta.text}</span>;
 }
 
