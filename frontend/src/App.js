@@ -23,6 +23,10 @@ import AdminLogin from "./admin/pages/AdminLogin.jsx";
 import AdminWithdrawals from "./admin/pages/AdminWithdrawals";
 import AdminDeposits from "./admin/pages/Deposits.jsx"; // <- new deposits page
 
+ import AdminManualDeposit from "./admin/pages/ManualDeposit.jsx";
+
+/* then in admin routes */
+
 /* ---------- Guards ---------- */
 function RequireAuth({ children }) {
   const { user } = useAuth();
@@ -149,6 +153,8 @@ export default function App() {
               </RequireAdmin>
             }
           />
+ <Route path="/admin/deposits/manual" element={<RequireAdmin><AdminManualDeposit /></RequireAdmin>} />
+
           <Route
             path="/admin/withdrawals"
             element={
