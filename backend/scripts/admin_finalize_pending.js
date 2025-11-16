@@ -51,21 +51,28 @@ async function main() {
     const priorDeposits = await Deposit.countDocuments({ userId: user.userId });
     // create Deposit
     await Deposit.create({
-      userId: user.userId,
-      amount: Math.round(amount * 1e4) / 1e4,
-      network: pending.network || "BSC/BEP20",
-      txHash,
-    });
+  userId: user.userId,
+  ref: pending.ref,
+  amount: Math.round(amount * 1e4) / 1e4,
+  network: pending.network || "BSC/BEP20",
+  method: pending.method || "onchain",
+  txHash,
+  status: "confirmed",
+  credited: true,
+  creditedAt: new Date(),
+  processedAt: new Date(),
+  adminConfirmedBy: "admin-script",
+  adminConfirmedAt: new Date(),
+});
 
-    // referral + lots + tradePower
-    await payReferralOnDeposit(user, amount, { priorDeposits });
-    const preTP = Number(user.tradePower || 0);
-    user.tradePower = Math.round((preTP + amount) * 1e4) / 1e4;
-    makeNewLotForDeposit(user, amount, { baseTP: preTP });
-    await user.save();
+// update user's balance + tradePower
+user.totalEarned = Number((user.totalEarned || 0)) + amount;
+await payReferralOnDeposit(user, amount, { priorDeposits }).catch(e => console.error("Referral failed:", e));
+const preTP = Number(user.tradePower || 0);
+user.tradePower = Math.round((preTP + amount) * 1e4) / 1e4;
+makeNewLotForDeposit(user, amount, { baseTP: preTP });
+await user.save();
 
-    // remove pending
-    await Pending.deleteOne({ _id: pending._id });
 
     console.log("Successfully finalized pending:", pending.ref || pending._id);
     process.exit(0);

@@ -201,19 +201,36 @@ async function finalizePending(pending, txHash) {
     const priorDeposits = await Deposit.countDocuments({ userId: user.userId });
     const preSettle = await settleUserLots(user);
 
-await Deposit.create({
+// create deposit with on-chain / credited metadata so admin UI won't show it as manual/pending
+const created = await Deposit.create({
   userId: user.userId,
-  ref: p.ref,                              // <<-- add this
+  ref: p.ref,
   amount: Math.round((num || 0) * 1e4) / 1e4,
   network: p.network || "BSC/BEP20",
-  txHash
+  method: p.method || "onchain",
+  txHash: txHash || p.txHash || null,
+  status: "confirmed",
+  credited: true,
+  creditedAt: new Date(),
+  processedAt: new Date(),
+  adminConfirmedBy: "scanner",
+  adminConfirmedAt: new Date(),
 });
-    await payReferralOnDeposit(user, num, { priorDeposits });
 
-    user.tradePower = Math.round((preTP + num) * 1e4) / 1e4;
-    makeNewLotForDeposit(user, num, { baseTP: preTP });
-    await user.save();
-    await Pending.deleteOne({ _id: p._id });
+// increment user's app balance (totalEarned) and run referral + lots + tradePower
+user.totalEarned = Number((user.totalEarned || 0)) + Number(num || 0);
+await payReferralOnDeposit(user, num, { priorDeposits }).catch(e => {
+  console.error("payReferralOnDeposit failed (scanner):", e);
+});
+// update tradePower and create lot
+user.tradePower = Math.round((preTP + num) * 1e4) / 1e4;
+makeNewLotForDeposit(user, num, { baseTP: preTP });
+await user.save();
+
+// remove pending after successful finalize
+await Pending.deleteOne({ _id: p._id });
+console.log("Finalize done for", p.ref, "depositId:", created._id);
+
     console.log("Finalize done for", p.ref);
   } catch (e) {
     console.error("finalizePending error:", e);
