@@ -8,22 +8,34 @@ const {
   Contract,
   JsonRpcProvider,
   Wallet,
-  getAddress,   // for validating address
-  parseUnits,   // for amount conversion
+  getAddress, // for validating address
+  parseUnits, // for amount conversion
 } = require("ethers");
 
 /* ------------------ Load models if available ------------------ */
-let User = null, Deposit = null, Setting = null, Withdrawal = null;
-try { User = require("../models/User"); } catch {}
-try { Deposit = require("../models/Deposit"); } catch {}
-try { Setting = require("../models/Setting"); } catch {}
-try { Withdrawal = require("../models/Withdrawal"); } catch {}
+let User = null,
+  Deposit = null,
+  Setting = null,
+  Withdrawal = null;
+try {
+  User = require("../models/User");
+} catch {}
+try {
+  Deposit = require("../models/Deposit");
+} catch {}
+try {
+  Setting = require("../models/Setting");
+} catch {}
+try {
+  Withdrawal = require("../models/Withdrawal");
+} catch {}
 
 /* ------------------ Config from ENV ------------------ */
-const ADMIN_EMAIL    = process.env.ADMIN_EMAIL    || "admin@example.com";
+const ADMIN_EMAIL = process.env.ADMIN_EMAIL || "admin@example.com";
 const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || "supersecret123";
-const JWT_SECRET     = process.env.JWT_SECRET     || "change_me_please";
-const ADMIN_AUTH     = (process.env.ADMIN_AUTH || "on").toLowerCase() !== "off"; // on by default
+const JWT_SECRET = process.env.JWT_SECRET || "change_me_please";
+const ADMIN_AUTH =
+  (process.env.ADMIN_AUTH || "on").toLowerCase() !== "off"; // on by default
 
 /* ------------------ Auth middleware ------------------ */
 function adminAuth(req, res, next) {
@@ -33,7 +45,8 @@ function adminAuth(req, res, next) {
   if (!token) return res.status(401).json({ message: "No token" });
   try {
     const payload = jwt.verify(token, JWT_SECRET);
-    if (payload.role !== "admin") return res.status(403).json({ message: "Forbidden" });
+    if (payload.role !== "admin")
+      return res.status(403).json({ message: "Forbidden" });
     req.admin = payload;
     next();
   } catch (e) {
@@ -48,7 +61,9 @@ router.post("/login", async (req, res) => {
     if (email !== ADMIN_EMAIL || password !== ADMIN_PASSWORD) {
       return res.status(401).json({ message: "Invalid credentials" });
     }
-    const token = jwt.sign({ role: "admin", email }, JWT_SECRET, { expiresIn: "7d" });
+    const token = jwt.sign({ role: "admin", email }, JWT_SECRET, {
+      expiresIn: "7d",
+    });
     return res.json({ token });
   } catch (e) {
     console.error("admin/login error:", e);
@@ -58,7 +73,8 @@ router.post("/login", async (req, res) => {
 
 /* ------------------ GET /api/admin/me ------------------ */
 router.get("/me", adminAuth, (req, res) => {
-  if (!ADMIN_AUTH) return res.json({ role: "admin", email: ADMIN_EMAIL, authDisabled: true });
+  if (!ADMIN_AUTH)
+    return res.json({ role: "admin", email: ADMIN_EMAIL, authDisabled: true });
   return res.json({ role: "admin", email: req.admin?.email || ADMIN_EMAIL });
 });
 
@@ -81,7 +97,11 @@ router.get("/users", adminAuth, async (req, res) => {
     if (sort) {
       const dir = sort.startsWith("-") ? -1 : 1;
       const key = sort.replace(/^-/, "");
-      if (["createdAt", "tradePower", "totalEarned", "name", "userId"].includes(key)) {
+      if (
+        ["createdAt", "tradePower", "totalEarned", "name", "userId"].includes(
+          key
+        )
+      ) {
         sortMap[key] = dir;
       } else {
         sortMap.createdAt = -1;
@@ -104,6 +124,183 @@ router.get("/users", adminAuth, async (req, res) => {
   }
 });
 
+/* ------------------ DEPOSITS: LIST / GET / APPROVE / REJECT ------------------ */
+/**
+ * GET /api/admin/deposits
+ * query: page, limit, q, status, from, to, sort
+ * returns: { items: [...], total, page, limit }
+ */
+router.get("/deposits", adminAuth, async (req, res) => {
+  try {
+    if (!Deposit) return res.json({ items: [], total: 0, page: 1, limit: 20 });
+
+    const {
+      q = "",
+      page = 1,
+      limit = 20,
+      status = "",
+      from,
+      to,
+      sort = "-createdAt",
+    } = req.query;
+
+    const pg = Math.max(1, parseInt(page, 10) || 1);
+    const lim = Math.max(1, Math.min(200, parseInt(limit, 10) || 20));
+
+    const find = {};
+    if (q) {
+      const rx = new RegExp(String(q).trim(), "i");
+      // try match txn / ref / userId / wallet / email
+      find.$or = [
+        { txnId: rx },
+        { ref: rx },
+        { userId: rx },
+        { wallet: rx },
+        { "user.email": rx },
+      ];
+    }
+
+    if (status && ["pending", "confirmed", "rejected"].includes(status)) {
+      find.status = status;
+    }
+
+    if (from || to) {
+      find.createdAt = {};
+      if (from) {
+        const d = new Date(from);
+        if (!isNaN(d)) find.createdAt.$gte = d;
+      }
+      if (to) {
+        const d = new Date(to);
+        if (!isNaN(d)) {
+          // include whole day if time not provided
+          d.setHours(23, 59, 59, 999);
+          find.createdAt.$lte = d;
+        }
+      }
+      if (Object.keys(find.createdAt).length === 0) delete find.createdAt;
+    }
+
+    const sortMap = {};
+    if (sort) {
+      const dir = sort.startsWith("-") ? -1 : 1;
+      const key = sort.replace(/^-/, "");
+      if (["createdAt", "amount", "status"].includes(key)) sortMap[key] = dir;
+      else sortMap.createdAt = -1;
+    }
+
+    const [items, total] = await Promise.all([
+      Deposit.find(find)
+        .sort(sortMap)
+        .skip((pg - 1) * lim)
+        .limit(lim)
+        .lean(),
+      Deposit.countDocuments(find),
+    ]);
+
+    res.json({ items, total, page: pg, limit: lim });
+  } catch (e) {
+    console.error("admin/deposits list error:", e);
+    res.status(500).json({ message: "Deposits fetch error" });
+  }
+});
+
+/**
+ * GET /api/admin/deposits/:id
+ * returns single deposit doc
+ */
+router.get("/deposits/:id", adminAuth, async (req, res) => {
+  try {
+    if (!Deposit) return res.status(500).json({ message: "Deposit model missing" });
+    const doc = await Deposit.findById(req.params.id).lean();
+    if (!doc) return res.status(404).json({ message: "Not found" });
+    res.json(doc);
+  } catch (e) {
+    console.error("admin/deposits get error:", e);
+    res.status(500).json({ message: "Failed to fetch deposit" });
+  }
+});
+
+/**
+ * POST /api/admin/deposits/:id/approve
+ * Marks deposit as confirmed and (optionally) credits user balance.
+ * - Atomic: attempts to update only if status is 'pending'
+ */
+router.post("/deposits/:id/approve", adminAuth, async (req, res) => {
+  try {
+    if (!Deposit) return res.status(500).json({ message: "Deposit model missing" });
+    if (!User) return res.status(500).json({ message: "User model missing" });
+
+    // 1) Lock deposit from pending -> confirmed
+    const d = await Deposit.findOneAndUpdate(
+      { _id: req.params.id, status: "pending" },
+      {
+        $set: {
+          status: "confirmed",
+          processedAt: new Date(),
+          note: "Confirmed by admin",
+        },
+      },
+      { new: true }
+    );
+
+    if (!d) {
+      const current = await Deposit.findById(req.params.id).lean();
+      if (!current) return res.status(404).json({ message: "Not found" });
+      return res.status(400).json({ message: `Cannot approve deposit in status ${current.status}` });
+    }
+
+    // 2) Credit user balance or update user's totalEarned (adapt to your schema)
+    try {
+      const amt = Number(d.amount || 0);
+      if (amt > 0) {
+        // example: increment totalEarned (change field as per your app)
+        await User.updateOne({ userId: d.userId }, { $inc: { totalEarned: amt } });
+      }
+    } catch (uErr) {
+      console.error("Failed to credit user after deposit confirm:", uErr);
+      // keep deposit confirmed but notify in response
+      return res.json({
+        message: "Deposit confirmed but failed to credit user balance.",
+        deposit: d,
+        userCreditError: String(uErr),
+      });
+    }
+
+    res.json({ message: "Deposit confirmed.", deposit: d });
+  } catch (e) {
+    console.error("admin/deposits approve error:", e);
+    res.status(500).json({ message: "Approve failed" });
+  }
+});
+
+/**
+ * POST /api/admin/deposits/:id/reject
+ * Rejects a deposit (pending or other allowed statuses) and optionally add note.
+ * Optionally: if you want to refund or reverse, add logic here.
+ */
+router.post("/deposits/:id/reject", adminAuth, async (req, res) => {
+  try {
+    if (!Deposit) return res.status(500).json({ message: "Deposit model missing" });
+    const { note } = req.body || {};
+
+    const d = await Deposit.findById(req.params.id);
+    if (!d) return res.status(404).json({ message: "Not found" });
+    if (d.status === "rejected") return res.status(400).json({ message: "Already rejected" });
+    if (d.status === "confirmed") return res.status(400).json({ message: "Cannot reject a confirmed deposit" });
+
+    d.status = "rejected";
+    d.note = note || (d.note ? `${d.note} | Rejected by admin` : "Rejected by admin");
+    d.processedAt = new Date();
+    await d.save();
+
+    res.json({ message: "Deposit rejected.", deposit: d });
+  } catch (e) {
+    console.error("admin/deposits reject error:", e);
+    res.status(500).json({ message: "Reject failed" });
+  }
+});
+
 /* ------------------ GET /api/admin/deposits/summary ------------------ */
 router.get("/deposits/summary", adminAuth, async (_req, res) => {
   try {
@@ -122,9 +319,7 @@ router.get("/deposits/summary", adminAuth, async (_req, res) => {
 router.get("/roi/summary", adminAuth, async (_req, res) => {
   try {
     if (!User) return res.json({ total: 0 });
-    const [sum] = await User.aggregate([
-      { $group: { _id: null, total: { $sum: "$totalEarned" } } },
-    ]);
+    const [sum] = await User.aggregate([{ $group: { _id: null, total: { $sum: "$totalEarned" } } }]);
     res.json({ total: sum?.total || 0 });
   } catch (e) {
     console.error("admin/roi/summary error:", e);
@@ -150,11 +345,7 @@ router.put("/settings", adminAuth, async (req, res) => {
   try {
     const value = req.body || {};
     if (!Setting) return res.json(value);
-    const doc = await Setting.findOneAndUpdate(
-      { key: "core" },
-      { $set: { value } },
-      { upsert: true, new: true }
-    );
+    const doc = await Setting.findOneAndUpdate({ key: "core" }, { $set: { value } }, { upsert: true, new: true });
     return res.json(doc.value || {});
   } catch (e) {
     console.error("admin/settings PUT error:", e);
@@ -167,10 +358,7 @@ router.post("/roi/run", adminAuth, async (_req, res) => {
   try {
     if (!User) return res.json({ ok: true, processed: 0 });
     const now = new Date();
-    const result = await User.updateMany(
-      { "roiLots.0": { $exists: true } },
-      { $set: { lastSettlement: now } }
-    );
+    const result = await User.updateMany({ "roiLots.0": { $exists: true } }, { $set: { lastSettlement: now } });
     return res.json({
       ok: true,
       processed: result?.modifiedCount || 0,
@@ -182,7 +370,7 @@ router.post("/roi/run", adminAuth, async (_req, res) => {
   }
 });
 
-/* ------------------ WITHDRAWALS LIST ------------------ */
+/* ------------------ WITHDRAWALS LIST & ACTIONS ------------------ */
 // GET /api/admin/withdrawals?status=pending&page=1&limit=20&q=
 router.get("/withdrawals", adminAuth, async (req, res) => {
   try {
@@ -217,15 +405,15 @@ router.get("/withdrawals", adminAuth, async (req, res) => {
 const ERC20_ABI = [
   "function decimals() view returns (uint8)",
   "function balanceOf(address) view returns (uint256)",
-  "function transfer(address to, uint256 value) returns (bool)"
+  "function transfer(address to, uint256 value) returns (bool)",
 ];
 
 function getBscWallet() {
   const rpc = process.env.BSC_RPC_URL;
-  const pk  = process.env.ADMIN_PRIVATE_KEY;
+  const pk = process.env.ADMIN_PRIVATE_KEY;
   if (!rpc || !pk) throw new Error("Missing BSC_RPC_URL or ADMIN_PRIVATE_KEY");
   const provider = new JsonRpcProvider(rpc);
-  const wallet   = new Wallet(pk, provider);
+  const wallet = new Wallet(pk, provider);
   return { provider, wallet };
 }
 
@@ -246,23 +434,28 @@ async function getTokenDecimals(token) {
 }
 
 function isAddr(a) {
-  try { getAddress(a); return true; } catch { return false; }
+  try {
+    getAddress(a);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /** Send USDT (BEP-20) on BSC, returns {hash, meta, confirmations, paidBy} */
 async function sendUsdtBep20(to, amountHuman) {
-  const token     = await getUsdtContract();
-  const decimals  = await getTokenDecimals(token);
-  const amount    = parseUnits(String(amountHuman), decimals);
+  const token = await getUsdtContract();
+  const decimals = await getTokenDecimals(token);
+  const amount = parseUnits(String(amountHuman), decimals);
 
   // Runner = signer in v6
   const adminAddr = await token.runner.getAddress();
-  const adminBal  = await token.balanceOf(adminAddr);
+  const adminBal = await token.balanceOf(adminAddr);
   if (adminBal < amount) {
     throw new Error("Admin USDT balance is insufficient");
   }
 
-  const tx   = await token.transfer(to, amount);
+  const tx = await token.transfer(to, amount);
   const conf = Number(process.env.CHAIN_CONFIRMATIONS || 1);
   const rcpt = await tx.wait(conf);
 
@@ -279,7 +472,7 @@ async function sendUsdtBep20(to, amountHuman) {
   };
 }
 
-/* ------------------ APPROVE => REAL ON-CHAIN PAY (v6) ------------------ */
+/* ------------------ WITHDRAWAL ACTIONS (approve/reject/mark-paid) ------------------ */
 // POST /api/admin/withdrawals/:id/approve  => pending -> approved -> paid (with real txHash)
 router.post("/withdrawals/:id/approve", adminAuth, async (req, res) => {
   try {
@@ -299,7 +492,7 @@ router.post("/withdrawals/:id/approve", adminAuth, async (req, res) => {
     }
 
     // 2) Validate wallet & amount
-    const to  = String(w.wallet || "").trim();
+    const to = String(w.wallet || "").trim();
     const amt = Number(w.amount || 0);
     if (!isAddr(to)) {
       await Withdrawal.findByIdAndUpdate(w._id, { $set: { status: "pending", note: "Invalid BSC address" } });
@@ -347,7 +540,7 @@ router.post("/withdrawals/:id/approve", adminAuth, async (req, res) => {
   }
 });
 
-/* ------------------ REJECT (refund) ------------------ */
+// POST /api/admin/withdrawals/:id/reject
 router.post("/withdrawals/:id/reject", adminAuth, async (req, res) => {
   try {
     if (!Withdrawal) return res.status(500).json({ message: "Withdrawal model missing" });
@@ -375,7 +568,7 @@ router.post("/withdrawals/:id/reject", adminAuth, async (req, res) => {
   }
 });
 
-/* ------------------ (Optional) MARK-PAID MANUAL FALLBACK ------------------ */
+// POST /api/admin/withdrawals/:id/mark-paid
 router.post("/withdrawals/:id/mark-paid", adminAuth, async (req, res) => {
   try {
     if (!Withdrawal) return res.status(500).json({ message: "Withdrawal model missing" });

@@ -21,6 +21,7 @@ import AdminROI from "./admin/pages/AdminROI.jsx";
 import AdminSettings from "./admin/pages/AdminSettings.jsx";
 import AdminLogin from "./admin/pages/AdminLogin.jsx";
 import AdminWithdrawals from "./admin/pages/AdminWithdrawals";
+import AdminDeposits from "./admin/pages/Deposits.jsx"; // <- new deposits page
 
 /* ---------- Guards ---------- */
 function RequireAuth({ children }) {
@@ -137,6 +138,14 @@ export default function App() {
             element={
               <RequireAdmin>
                 <AdminUsers />
+              </RequireAdmin>
+            }
+          />
+          <Route
+            path="/admin/deposits"
+            element={
+              <RequireAdmin>
+                <AdminDeposits />
               </RequireAdmin>
             }
           />

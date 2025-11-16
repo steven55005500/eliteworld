@@ -1,7 +1,7 @@
-// src/admin/pages/AdminPanel.jsx
 import React, { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import apiAdmin from "../../api/axiosAdmin";
+import Sidebar from "../components/Sidebar";
 
 export default function AdminPanel() {
   const [stats, setStats] = useState({
@@ -15,6 +15,23 @@ export default function AdminPanel() {
   const [errMsg, setErrMsg] = useState("");
   const abortRef = useRef(null);
   const timerRef = useRef(null);
+
+  // Sidebar open state (persist in localStorage)
+  const LS_KEY = "admin_sidebar_open";
+  const [sidebarOpen, setSidebarOpen] = useState(() => {
+    try {
+      const v = localStorage.getItem(LS_KEY);
+      return v === null ? true : v === "true";
+    } catch {
+      return true;
+    }
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(LS_KEY, sidebarOpen ? "true" : "false");
+    } catch {}
+  }, [sidebarOpen]);
 
   const fetchStats = async () => {
     setErrMsg("");
@@ -84,176 +101,153 @@ export default function AdminPanel() {
     );
 
   return (
-    <div className="min-h-screen flex flex-col bg-gray-50 text-gray-900">
-      {/* Topbar */}
-      <header className="flex items-center justify-between bg-white shadow-md px-6 py-4 sticky top-0 z-10">
-        <div className="text-2xl font-semibold">🛠️ Admin Panel</div>
-        <nav className="flex gap-4 text-sm">
-          <Link to="/" className="hover:text-blue-600 font-medium">
-            Dashboard
-          </Link>
-          <Link to="/admin/users" className="hover:text-blue-600 font-medium">
-            Users
-          </Link>
-          <Link to="/admin/withdrawals" className="hover:text-blue-600 font-medium">
-            Withdrawals
-          </Link>
-          <Link to="/admin/roi" className="hover:text-blue-600 font-medium">
-            ROI Control
-          </Link>
-          <Link to="/admin/settings" className="hover:text-blue-600 font-medium">
-            Settings
-          </Link>
-        </nav>
-      </header>
+    <div className="min-h-screen bg-gray-50 text-gray-900">
+      {/* Sidebar is fixed; content area margin adjusts with md:ml-64 (expanded) or md:ml-16 (collapsed) */}
+      <Sidebar
+        open={sidebarOpen}
+        onToggle={() => setSidebarOpen((s) => !s)}
+        onClose={() => setSidebarOpen(false)}
+      />
 
-      <main className="flex flex-1">
-        {/* Sidebar */}
-        <aside className="hidden md:block w-64 bg-white border-r">
-          <div className="p-4 text-lg font-semibold border-b">Navigation</div>
-          <ul className="p-4 space-y-2 text-sm">
-            <li>
-              <Link
-                to="/admin"
-                className="block px-3 py-2 rounded-lg hover:bg-blue-50 hover:text-blue-600"
-              >
-                Dashboard
-              </Link>
-            </li>
-            <li>
-              <Link
-                to="/admin/users"
-                className="block px-3 py-2 rounded-lg hover:bg-blue-50 hover:text-blue-600"
-              >
-                Manage Users
-              </Link>
-            </li>
-            <li>
-              <Link
-                to="/admin/withdrawals"
-                className="block px-3 py-2 rounded-lg hover:bg-blue-50 hover:text-blue-600"
-              >
-                Withdrawals
-              </Link>
-            </li>
-            <li>
-              <Link
-                to="/admin/roi"
-                className="block px-3 py-2 rounded-lg hover:bg-blue-50 hover:text-blue-600"
-              >
-                ROI Management
-              </Link>
-            </li>
-            <li>
-              <Link
-                to="/admin/settings"
-                className="block px-3 py-2 rounded-lg hover:bg-blue-50 hover:text-blue-600"
-              >
-                Settings
-              </Link>
-            </li>
-          </ul>
-        </aside>
+      <div
+        className={`transition-all duration-200 ease-in-out
+          ${sidebarOpen ? "md:ml-64" : "md:ml-16"} ml-0`}
+      >
+        {/* Topbar */}
+        <header className="flex items-center justify-between bg-white shadow-md px-4 py-3 sticky top-0 z-20">
+          <div className="flex items-center gap-3">
+            {/* Toggle button (visible on md+ as well, to collapse/expand) */}
+            <button
+              onClick={() => setSidebarOpen((s) => !s)}
+              className="p-2 rounded hover:bg-gray-100"
+              title={sidebarOpen ? "Collapse sidebar" : "Expand sidebar"}
+            >
+              {sidebarOpen ? "⬅" : "➡"}
+            </button>
+
+            <div className="text-2xl font-semibold">🛠️ Admin Panel</div>
+          </div>
+
+          <nav className="hidden md:flex items-center gap-4 text-sm">
+            <Link to="/" className="hover:text-blue-600 font-medium">
+              Dashboard
+            </Link>
+            <Link to="/admin/users" className="hover:text-blue-600 font-medium">
+              Users
+            </Link>
+            <Link
+              to="/admin/withdrawals"
+              className="hover:text-blue-600 font-medium"
+            >
+              Withdrawals
+            </Link>
+            <Link to="/admin/roi" className="hover:text-blue-600 font-medium">
+              ROI Control
+            </Link>
+            <Link
+              to="/admin/settings"
+              className="hover:text-blue-600 font-medium"
+            >
+              Settings
+            </Link>
+          </nav>
+        </header>
 
         {/* Main */}
-        <section className="flex-1 p-6 space-y-6">
-          <div className="flex items-center justify-between">
-            <h1 className="text-2xl font-bold">Overview</h1>
-            <div className="flex items-center gap-3">
-              {stats.lastUpdated && (
-                <div className="text-xs text-slate-500">
-                  Last updated:&nbsp;
-                  {new Date(stats.lastUpdated).toLocaleString()}
-                </div>
-              )}
-              <button
-                onClick={fetchStats}
-                className="px-3 py-1.5 rounded bg-slate-900 text-white text-sm hover:bg-slate-800"
-              >
-                Refresh
-              </button>
-            </div>
-          </div>
-
-          {errMsg && (
-            <div className="bg-red-50 border border-red-200 text-red-700 text-sm p-3 rounded-lg">
-              {errMsg}
-            </div>
-          )}
-
-          {/* Stat cards */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
-            <StatCard
-              title="Total Users"
-              value={stats.totalUsers}
-              subtitle="Registered in system"
-            />
-            <StatCard
-              title="Total Deposits"
-              value={`${Number(stats.totalDeposits || 0).toFixed(2)} USDT`}
-              subtitle="All confirmed deposits"
-            />
-            <StatCard
-              title="Total ROI Paid"
-              value={`${Number(stats.totalROI || 0).toFixed(4)} USDT`}
-              subtitle="ROI distributed till date"
-            />
-            <StatCard
-              title="System Status"
-              value={stats.systemStatus}
-              subtitle="Server health"
-            />
-          </div>
-
-          {/* Two boxes */}
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 mt-6">
-            <div className="bg-white p-5 rounded-2xl shadow">
-              <h2 className="text-lg font-semibold mb-3">Recent Activities</h2>
-              <ul className="text-sm text-gray-600 space-y-2">
-                <li>• New user registered today</li>
-                <li>• Deposit of 50 USDT confirmed</li>
-                <li>• ROI settlement executed for 120 users</li>
-                <li>• System check completed — All good</li>
-              </ul>
-            </div>
-
-            <div className="bg-white p-5 rounded-2xl shadow">
-              <h2 className="text-lg font-semibold mb-3">Quick Actions</h2>
-              <div className="flex flex-wrap gap-3">
-                <Link
-                  to="/admin/users"
-                  className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700"
+        <main className="p-6 min-h-[calc(100vh-64px)]">
+          <section className="max-w-7xl mx-auto space-y-6">
+            <div className="flex items-center justify-between">
+              <h1 className="text-2xl font-bold">Overview</h1>
+              <div className="flex items-center gap-3">
+                {stats.lastUpdated && (
+                  <div className="text-xs text-slate-500">
+                    Last updated:&nbsp;
+                    {new Date(stats.lastUpdated).toLocaleString()}
+                  </div>
+                )}
+                <button
+                  onClick={fetchStats}
+                  className="px-3 py-1.5 rounded bg-slate-900 text-white text-sm hover:bg-slate-800"
                 >
-                  Manage Users
-                </Link>
-                <Link
-                  to="/admin/withdrawals"
-                  className="px-4 py-2 bg-amber-600 text-white rounded-lg hover:bg-amber-700"
-                >
-                  Review Withdrawals
-                </Link>
-                <Link
-                  to="/admin/roi"
-                  className="px-4 py-2 bg-green-600 text-white rounded-lg hover:bg-green-700"
-                >
-                  Run ROI Cycle
-                </Link>
-                <Link
-                  to="/admin/settings"
-                  className="px-4 py-2 bg-slate-800 text-white rounded-lg hover:bg-slate-900"
-                >
-                  System Settings
-                </Link>
+                  Refresh
+                </button>
               </div>
             </div>
-          </div>
-        </section>
-      </main>
 
-      {/* Footer */}
-      <footer className="p-4 text-center text-sm text-gray-500 border-t bg-white">
-        © {new Date().getFullYear()} EliteWorld Admin · All rights reserved
-      </footer>
+            {errMsg && (
+              <div className="bg-red-50 border border-red-200 text-red-700 text-sm p-3 rounded-lg">
+                {errMsg}
+              </div>
+            )}
+
+            {/* Stat cards */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
+              <StatCard
+                title="Total Users"
+                value={stats.totalUsers}
+                subtitle="Registered in system"
+              />
+              <StatCard
+                title="Total Deposits"
+                value={`${Number(stats.totalDeposits || 0).toFixed(2)} USDT`}
+                subtitle="All confirmed deposits"
+              />
+              <StatCard
+                title="Total ROI Paid"
+                value={`${Number(stats.totalROI || 0).toFixed(4)} USDT`}
+                subtitle="ROI distributed till date"
+              />
+              <StatCard
+                title="System Status"
+                value={stats.systemStatus}
+                subtitle="Server health"
+              />
+            </div>
+
+            {/* Two boxes */}
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 mt-6">
+              <div className="bg-white p-5 rounded-2xl shadow">
+                <h2 className="text-lg font-semibold mb-3">Recent Activities</h2>
+                <ul className="text-sm text-gray-600 space-y-2">
+                  <li>• New user registered today</li>
+                  <li>• Deposit of 50 USDT confirmed</li>
+                  <li>• ROI settlement executed for 120 users</li>
+                  <li>• System check completed — All good</li>
+                </ul>
+              </div>
+
+              <div className="bg-white p-5 rounded-2xl shadow">
+                <h2 className="text-lg font-semibold mb-3">Quick Actions</h2>
+                <div className="flex flex-col sm:flex-row gap-3">
+                  <Link
+                    to="/admin/users"
+                    className="px-4 py-2 rounded bg-blue-600 text-white text-sm"
+                  >
+                    Manage Users
+                  </Link>
+                  <Link
+                    to="/admin/deposits"
+                    className="px-4 py-2 rounded bg-green-600 text-white text-sm"
+                  >
+                    View Deposits
+                  </Link>
+                  <Link
+                    to="/admin/withdrawals"
+                    className="px-4 py-2 rounded bg-yellow-600 text-white text-sm"
+                  >
+                    Process Withdrawals
+                  </Link>
+                </div>
+              </div>
+            </div>
+          </section>
+        </main>
+
+        {/* Footer */}
+        <footer className="p-4 text-center text-sm text-gray-500 border-t bg-white">
+          © {new Date().getFullYear()} EliteWorld Admin · All rights reserved
+        </footer>
+      </div>
     </div>
   );
 }
