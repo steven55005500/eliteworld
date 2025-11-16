@@ -288,55 +288,159 @@ router.post("/deposits/:id/reject", adminAuth, async (req, res) => {
  * - method defaults to 'manual'
  * - deposit created with status: confirmed, processedAt set
  */
+
+
+/* ------------------ CHAIN / PROVIDER HELPERS (add if not present) ------------------ */
+const { JsonRpcProvider } = require("ethers"); // already imported above
+function getProvider() {
+  const rpc = process.env.BSC_RPC_URL;
+  if (!rpc) throw new Error("Missing BSC_RPC_URL");
+  return new JsonRpcProvider(rpc);
+}
+
+/* ------------------ GET /api/admin/deposits/verify-tx?hash=0x... ------------------ */
+/**
+ * Returns:
+ * {
+ *   found: true/false,
+ *   status: "success"|"pending"|"failed"|"not_found",
+ *   confirmations: number,
+ *   blockNumber: number | null,
+ *   meta: { gasUsed, cumulativeGasUsed, ... } | null
+ * }
+ */
+router.get("/deposits/verify-tx", adminAuth, async (req, res) => {
+  try {
+    const hash = String(req.query.hash || "").trim();
+    if (!hash) return res.status(400).json({ message: "hash required" });
+
+    const provider = getProvider();
+    // fetch tx receipt
+    const receipt = await provider.getTransactionReceipt(hash);
+    if (!receipt) {
+      // maybe tx not mined yet — check provider.getTransaction for existence
+      const tx = await provider.getTransaction(hash);
+      if (!tx) {
+        return res.json({ found: false, status: "not_found" });
+      } else {
+        return res.json({ found: true, status: "pending", confirmations: 0, blockNumber: null, meta: null });
+      }
+    }
+
+    // check confirmations vs chain tip
+    const latest = await provider.getBlockNumber();
+    const confs = Math.max(0, latest - (receipt.blockNumber || 0) + 1);
+    // success detection: receipt.status === 1 indicates success on EVM
+    const success = receipt.status === 1;
+
+    const meta = {
+      gasUsed: receipt.gasUsed?.toString?.() ?? null,
+      cumulativeGasUsed: receipt.cumulativeGasUsed?.toString?.() ?? null,
+      logs: receipt.logs?.length ?? 0,
+    };
+
+    return res.json({
+      found: true,
+      status: success ? "success" : "failed",
+      confirmations: confs,
+      blockNumber: receipt.blockNumber,
+      meta,
+    });
+  } catch (e) {
+    console.error("verify-tx error:", e);
+    return res.status(500).json({ message: "Failed to verify tx", detail: String(e) });
+  }
+});
+
+
+/* ------------------ POST /api/admin/deposits/manual (enhanced) ------------------ */
 router.post("/deposits/manual", adminAuth, async (req, res) => {
   try {
     if (!Deposit) return res.status(500).json({ message: "Deposit model missing" });
     if (!User) return res.status(500).json({ message: "User model missing" });
 
-    const { userId, amount, currency = "USDT", note = "", method = "manual" } = req.body || {};
+    const { userId, amount, currency = "USDT", note = "", method = "manual", txnHash, txMeta } = req.body || {};
     if (!userId) return res.status(400).json({ message: "userId required" });
     const amt = Number(amount || 0);
     if (!Number.isFinite(amt) || amt <= 0) return res.status(400).json({ message: "Invalid amount" });
 
-    // verify user exists
+    // verify user
     const user = await User.findOne({ userId }).select("userId name email").lean();
     if (!user) return res.status(404).json({ message: "User not found" });
 
-    // create deposit
+    // Decide initial status depending on txnHash verification
+    let initialStatus = "confirmed";
+    let noteSuffix = "";
+    if (txnHash) {
+      // try to verify on-chain
+      try {
+        const provider = getProvider();
+        const receipt = await provider.getTransactionReceipt(txnHash);
+        if (!receipt) {
+          // tx not mined / not found -> set pending and flag
+          initialStatus = "pending";
+          noteSuffix = " | txn not mined or not found";
+        } else {
+          // mined -> check status
+          if (receipt.status === 1) {
+            initialStatus = "confirmed";
+            noteSuffix = ` | tx confirmed (block ${receipt.blockNumber})`;
+            // attach tx meta if available
+          } else {
+            initialStatus = "pending";
+            noteSuffix = ` | tx mined but failed (block ${receipt.blockNumber})`;
+          }
+        }
+      } catch (verErr) {
+        console.error("tx verify inner error:", verErr);
+        initialStatus = "pending";
+        noteSuffix = " | tx verify error";
+      }
+    } else {
+      // no txnHash -> behavior: immediately confirm (manual)
+      initialStatus = "confirmed";
+    }
+
     const now = new Date();
     const depObj = {
       userId: user.userId,
       amount: amt,
       currency,
-      method,
-      status: "confirmed", // immediately confirm manual deposit
-      note: note || "Manual deposit by admin",
-      processedAt: now,
+      method: method || (txnHash ? "manual_with_tx" : "manual"),
+      status: initialStatus,
+      note: (note || "") + noteSuffix,
+      processedAt: initialStatus === "confirmed" ? now : null,
       createdAt: now,
       adminCreated: req.admin?.email || "admin",
+      txnHash: txnHash || null,
+      txMeta: txMeta || null,
     };
 
     const created = await Deposit.create(depObj);
 
-    // credit user (example using totalEarned)
-    try {
-      await User.updateOne({ userId }, { $inc: { totalEarned: amt } });
-    } catch (uErr) {
-      console.error("Failed to credit user after manual deposit:", uErr);
-      // Not fatal — return created deposit but with warning
-      return res.json({
-        message: "Deposit created but failed to credit user balance.",
-        deposit: created,
-        userCreditError: String(uErr),
-      });
+    // credit only if confirmed
+    if (initialStatus === "confirmed") {
+      try {
+        await User.updateOne({ userId }, { $inc: { totalEarned: amt } });
+      } catch (uErr) {
+        console.error("Failed to credit user after manual deposit:", uErr);
+        return res.json({
+          message: "Deposit created but failed to credit user balance.",
+          deposit: created,
+          userCreditError: String(uErr),
+        });
+      }
+      return res.status(201).json({ message: "Manual deposit created & credited.", deposit: created });
+    } else {
+      // deposit created but not credited — admin must review/confirm later
+      return res.status(201).json({ message: "Manual deposit created (pending/flagged). Verify tx or confirm later.", deposit: created });
     }
-
-    res.status(201).json({ message: "Manual deposit created & credited.", deposit: created });
   } catch (e) {
     console.error("admin/deposits manual create error:", e);
     res.status(500).json({ message: "Manual deposit create failed" });
   }
 });
+
 
 /* ------------------ DEPOSITS SUMMARY (unchanged) ------------------ */
 router.get("/deposits/summary", adminAuth, async (_req, res) => {
