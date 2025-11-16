@@ -4,6 +4,8 @@ const jwt = require("jsonwebtoken");
 const router = express.Router();
 const mongoose = require("mongoose");
 const { Types } = mongoose;
+const { settleUserLots, makeNewLotForDeposit, lotView } = require("../utils/roiLots");
+const { payReferralOnDeposit } = require("../utils/referralIncome");
 
 // ---- Ethers v6 imports (NO ethers.utils.*) ----
 const {
@@ -320,12 +322,12 @@ router.post("/deposits/:id/approve", adminAuth, async (req, res) => {
   const adminEmail = req.admin?.email || (process.env.ADMIN_EMAIL || "admin");
 
   const session = await mongoose.startSession();
-  session.startTransaction();
+
   try {
     if (!Deposit) throw new Error("Deposit model missing");
     if (!User) throw new Error("User model missing");
 
-    // Allow approving deposits that are pending OR on_chain_confirmed
+    // 1) Find & lock deposit (allow pending or on_chain_confirmed)
     const d = await Deposit.findOneAndUpdate(
       { _id: depositId, status: { $in: ["pending", "on_chain_confirmed"] } },
       {
@@ -337,54 +339,123 @@ router.post("/deposits/:id/approve", adminAuth, async (req, res) => {
           adminConfirmedAt: new Date()
         }
       },
-      { new: true, session }
+      { new: true }
     );
 
     if (!d) {
+      // nothing to approve (maybe wrong status / nonexistent)
       const current = await Deposit.findById(depositId).lean();
       if (!current) {
-        await session.abortTransaction();
-        session.endSession();
         return res.status(404).json({ message: "Not found" });
       }
-      await session.commitTransaction();
-      session.endSession();
       return res.status(400).json({ message: `Cannot approve deposit in status ${current.status}`, deposit: current });
     }
 
-    // Idempotency: if already credited, return success (no double credit)
+    // If already credited -> idempotent success
     if (d.credited) {
-      await session.commitTransaction();
-      session.endSession();
       return res.json({ message: "Already credited", deposit: d });
     }
 
-    // Credit user (atomic)
-    const amt = Number(d.amount || 0);
-    if (amt > 0) {
-      const userUpdate = await User.updateOne(
-        { userId: d.userId },
-        { $inc: { totalEarned: amt } },
-        { session }
-      );
+    // Load user (non-session read is fine here)
+    const user = await User.findOne({ userId: d.userId });
+    if (!user) {
+      return res.status(404).json({ message: "User not found" });
     }
 
-    // mark deposit as credited
-    d.credited = true;
-    d.creditedAt = new Date();
-    await d.save({ session });
+    // Settle user's lots first (same as user flow)
+    // NOTE: settleUserLots may mutate user.roiLots / totalEarned etc.
+    let preSettle;
+    try {
+      preSettle = await settleUserLots(user);
+    } catch (settleErr) {
+      console.error("settleUserLots failed during admin approve:", settleErr);
+      preSettle = { totalCredited: 0 };
+    }
 
-    await session.commitTransaction();
-    session.endSession();
+    // Prepare credit values
+    const amt = Number(d.amount || 0);
+    const preTP = Number(user.tradePower || 0);
+    const priorDeposits = await Deposit.countDocuments({ userId: user.userId });
 
-    return res.json({ message: "Deposit confirmed and credited.", deposit: d });
+    // Start transaction for DB writes that must be atomic (Deposit + User credit + lots creation)
+    session.startTransaction();
+    try {
+      // 1) create / update deposit record definitive fields (mark credited)
+      const updated = await Deposit.findByIdAndUpdate(d._id, {
+        $set: {
+          status: "confirmed",
+          processedAt: new Date(),
+          credited: true,
+          creditedAt: new Date(),
+          adminConfirmedBy: adminEmail,
+          adminConfirmedAt: new Date(),
+        }
+      }, { new: true, session });
+
+      // 2) credit totalEarned (same as user finalize)
+      if (amt > 0) {
+        await User.updateOne({ userId: user.userId }, { $inc: { totalEarned: amt } }, { session });
+      }
+
+      // 3) pay referrals (best-effort) — do outside session if the function writes independently;
+      //    but we'll call it here and catch errors to avoid aborting transaction on referral failures.
+      try {
+        await payReferralOnDeposit(user, amt, { priorDeposits });
+      } catch (refErr) {
+        console.error("payReferralOnDeposit failed (admin approve):", refErr);
+        // don't abort the whole flow for referral errors
+      }
+
+      // 4) bump tradePower + create new lot (use same makeNewLotForDeposit util)
+      //    load user doc inside the session to update atomically
+      const userDoc = await User.findOne({ userId: user.userId }).session(session);
+      if (!userDoc) throw new Error("User vanished while approving deposit");
+
+      userDoc.tradePower = Math.round((Number(userDoc.tradePower || 0) + amt) * 1e4) / 1e4;
+      // persist tradePower change
+      await userDoc.save({ session });
+
+      // create lot for deposit (this util may mutate userDoc.roiLots in-memory)
+      try {
+        makeNewLotForDeposit(userDoc, amt, { baseTP: preTP });
+        // If makeNewLotForDeposit changed userDoc, save it again to persist the new lot structure
+        await userDoc.save({ session });
+      } catch (lotErr) {
+        console.error("makeNewLotForDeposit failed during admin approve:", lotErr);
+        // proceed — admin can fix lot creation later if required
+      }
+
+      await session.commitTransaction();
+      session.endSession();
+
+      // return fresh data (read user fresh)
+      const freshUser = await User.findOne({ userId: user.userId });
+      const freshDeposit = await Deposit.findById(updated._id).lean();
+
+      return res.json({
+        message: "Deposit confirmed and credited (admin).",
+        deposit: freshDeposit,
+        tradePower: Number((freshUser.tradePower || 0).toFixed(4)),
+        totalEarned: Number((freshUser.totalEarned || 0).toFixed(4)),
+        creditedOnSettle: preSettle?.totalCredited || 0,
+        lots: (freshUser?.roiLots || []).map(lot => (typeof lotView === "function" ? lotView(lot) : lot))
+      });
+    } catch (txErr) {
+      await session.abortTransaction();
+      session.endSession();
+      console.error("Transaction failed during admin approve:", txErr);
+      return res.status(500).json({ message: "Approve failed (transaction)", detail: String(txErr?.message || txErr) });
+    }
   } catch (err) {
-    await session.abortTransaction();
-    session.endSession();
     console.error("admin/deposits approve error:", err);
+    if (session.inTransaction()) {
+      try { await session.abortTransaction(); } catch (_) {}
+      try { session.endSession(); } catch (_) {}
+    }
     return res.status(500).json({ message: "Approve failed", detail: String(err?.message || err) });
   }
 });
+
 
 
 /* ------------------ POST /api/admin/deposits/:id/reject ------------------ */
