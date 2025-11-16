@@ -288,19 +288,22 @@ router.post("/finalize", auth, async (req, res) => {
     }
 
     // 5) No existing deposit -> create and credit immediately (non-transactional hotfix)
-    const created = await Deposit.create({
-      userId: user.userId,
-      ref: pending.ref,
-      amount: Math.round((num || 0) * 1e4) / 1e4,
-      network: pending.network,
-      txHash: pending.txHash || null,
-      status: "confirmed",
-      credited: true,
-      creditedAt: new Date(),
-      processedAt: new Date(),
-      adminConfirmedBy: "scanner",
-      adminConfirmedAt: new Date(),
-    });
+   // बेहतर: scanner / on-chain deposits के लिये onchain + confirmed + credited
+const created = await Deposit.create({
+  userId: user.userId,
+  ref: pending.ref,
+  amount: Math.round((num || 0) * 1e4) / 1e4,
+  network: pending.network,
+  method: pending.method || "onchain",      // <<< set method to onchain if available
+  txHash: pending.txHash || null,
+  status: "confirmed",                       // <<< mark confirmed so admin won't show pending
+  credited: true,                            // <<< mark credited
+  creditedAt: new Date(),
+  processedAt: new Date(),
+  adminConfirmedBy: "scanner",
+  adminConfirmedAt: new Date(),
+});
+
 
     // credit user's totalEarned
     if (Number(num) > 0) {
