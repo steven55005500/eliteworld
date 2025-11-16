@@ -124,11 +124,10 @@ router.get("/users", adminAuth, async (req, res) => {
   }
 });
 
-/* ------------------ DEPOSITS: LIST / GET / APPROVE / REJECT ------------------ */
+/* ------------------ GET /api/admin/deposits (LIST) ------------------ */
 /**
- * GET /api/admin/deposits
- * query: page, limit, q, status, from, to, sort
- * returns: { items: [...], total, page, limit }
+ * Supports query params:
+ *  - page, limit, q, status (pending|confirmed|rejected), method (e.g. manual), from, to, sort
  */
 router.get("/deposits", adminAuth, async (req, res) => {
   try {
@@ -139,6 +138,7 @@ router.get("/deposits", adminAuth, async (req, res) => {
       page = 1,
       limit = 20,
       status = "",
+      method = "",
       from,
       to,
       sort = "-createdAt",
@@ -150,18 +150,23 @@ router.get("/deposits", adminAuth, async (req, res) => {
     const find = {};
     if (q) {
       const rx = new RegExp(String(q).trim(), "i");
-      // try match txn / ref / userId / wallet / email
       find.$or = [
         { txnId: rx },
         { ref: rx },
         { userId: rx },
         { wallet: rx },
         { "user.email": rx },
+        { "user.name": rx },
       ];
     }
 
     if (status && ["pending", "confirmed", "rejected"].includes(status)) {
       find.status = status;
+    }
+
+    if (method && typeof method === "string") {
+      // e.g., method=manual or method=onchain
+      find.method = method;
     }
 
     if (from || to) {
@@ -173,7 +178,6 @@ router.get("/deposits", adminAuth, async (req, res) => {
       if (to) {
         const d = new Date(to);
         if (!isNaN(d)) {
-          // include whole day if time not provided
           d.setHours(23, 59, 59, 999);
           find.createdAt.$lte = d;
         }
@@ -190,11 +194,7 @@ router.get("/deposits", adminAuth, async (req, res) => {
     }
 
     const [items, total] = await Promise.all([
-      Deposit.find(find)
-        .sort(sortMap)
-        .skip((pg - 1) * lim)
-        .limit(lim)
-        .lean(),
+      Deposit.find(find).sort(sortMap).skip((pg - 1) * lim).limit(lim).lean(),
       Deposit.countDocuments(find),
     ]);
 
@@ -205,10 +205,7 @@ router.get("/deposits", adminAuth, async (req, res) => {
   }
 });
 
-/**
- * GET /api/admin/deposits/:id
- * returns single deposit doc
- */
+/* ------------------ GET single deposit ------------------ */
 router.get("/deposits/:id", adminAuth, async (req, res) => {
   try {
     if (!Deposit) return res.status(500).json({ message: "Deposit model missing" });
@@ -221,26 +218,15 @@ router.get("/deposits/:id", adminAuth, async (req, res) => {
   }
 });
 
-/**
- * POST /api/admin/deposits/:id/approve
- * Marks deposit as confirmed and (optionally) credits user balance.
- * - Atomic: attempts to update only if status is 'pending'
- */
+/* ------------------ POST /api/admin/deposits/:id/approve ------------------ */
 router.post("/deposits/:id/approve", adminAuth, async (req, res) => {
   try {
     if (!Deposit) return res.status(500).json({ message: "Deposit model missing" });
     if (!User) return res.status(500).json({ message: "User model missing" });
 
-    // 1) Lock deposit from pending -> confirmed
     const d = await Deposit.findOneAndUpdate(
       { _id: req.params.id, status: "pending" },
-      {
-        $set: {
-          status: "confirmed",
-          processedAt: new Date(),
-          note: "Confirmed by admin",
-        },
-      },
+      { $set: { status: "confirmed", processedAt: new Date(), note: "Confirmed by admin" } },
       { new: true }
     );
 
@@ -250,16 +236,14 @@ router.post("/deposits/:id/approve", adminAuth, async (req, res) => {
       return res.status(400).json({ message: `Cannot approve deposit in status ${current.status}` });
     }
 
-    // 2) Credit user balance or update user's totalEarned (adapt to your schema)
+    // credit user
     try {
       const amt = Number(d.amount || 0);
       if (amt > 0) {
-        // example: increment totalEarned (change field as per your app)
         await User.updateOne({ userId: d.userId }, { $inc: { totalEarned: amt } });
       }
     } catch (uErr) {
       console.error("Failed to credit user after deposit confirm:", uErr);
-      // keep deposit confirmed but notify in response
       return res.json({
         message: "Deposit confirmed but failed to credit user balance.",
         deposit: d,
@@ -274,11 +258,7 @@ router.post("/deposits/:id/approve", adminAuth, async (req, res) => {
   }
 });
 
-/**
- * POST /api/admin/deposits/:id/reject
- * Rejects a deposit (pending or other allowed statuses) and optionally add note.
- * Optionally: if you want to refund or reverse, add logic here.
- */
+/* ------------------ POST /api/admin/deposits/:id/reject ------------------ */
 router.post("/deposits/:id/reject", adminAuth, async (req, res) => {
   try {
     if (!Deposit) return res.status(500).json({ message: "Deposit model missing" });
@@ -301,7 +281,64 @@ router.post("/deposits/:id/reject", adminAuth, async (req, res) => {
   }
 });
 
-/* ------------------ GET /api/admin/deposits/summary ------------------ */
+/* ------------------ POST /api/admin/deposits/manual ------------------ */
+/**
+ * Create a manual deposit record and immediately confirm it (and credit user).
+ * Body: { userId, amount, currency?, note?, method? }
+ * - method defaults to 'manual'
+ * - deposit created with status: confirmed, processedAt set
+ */
+router.post("/deposits/manual", adminAuth, async (req, res) => {
+  try {
+    if (!Deposit) return res.status(500).json({ message: "Deposit model missing" });
+    if (!User) return res.status(500).json({ message: "User model missing" });
+
+    const { userId, amount, currency = "USDT", note = "", method = "manual" } = req.body || {};
+    if (!userId) return res.status(400).json({ message: "userId required" });
+    const amt = Number(amount || 0);
+    if (!Number.isFinite(amt) || amt <= 0) return res.status(400).json({ message: "Invalid amount" });
+
+    // verify user exists
+    const user = await User.findOne({ userId }).select("userId name email").lean();
+    if (!user) return res.status(404).json({ message: "User not found" });
+
+    // create deposit
+    const now = new Date();
+    const depObj = {
+      userId: user.userId,
+      amount: amt,
+      currency,
+      method,
+      status: "confirmed", // immediately confirm manual deposit
+      note: note || "Manual deposit by admin",
+      processedAt: now,
+      createdAt: now,
+      adminCreated: req.admin?.email || "admin",
+    };
+
+    const created = await Deposit.create(depObj);
+
+    // credit user (example using totalEarned)
+    try {
+      await User.updateOne({ userId }, { $inc: { totalEarned: amt } });
+    } catch (uErr) {
+      console.error("Failed to credit user after manual deposit:", uErr);
+      // Not fatal — return created deposit but with warning
+      return res.json({
+        message: "Deposit created but failed to credit user balance.",
+        deposit: created,
+        userCreditError: String(uErr),
+      });
+    }
+
+    res.status(201).json({ message: "Manual deposit created & credited.", deposit: created });
+  } catch (e) {
+    console.error("admin/deposits manual create error:", e);
+    res.status(500).json({ message: "Manual deposit create failed" });
+  }
+});
+
+/* ------------------ DEPOSITS SUMMARY (unchanged) ------------------ */
 router.get("/deposits/summary", adminAuth, async (_req, res) => {
   try {
     if (!Deposit) return res.json({ total: 0, count: 0 });
