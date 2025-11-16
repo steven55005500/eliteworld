@@ -65,29 +65,7 @@ export default function Sidebar({ open = true, onToggle = () => {}, onClose = ()
             </div>
           </div>
 
-          <div className="ml-auto flex items-center gap-2">
-            {/* Create manual deposit top-level button */}
-            <Link
-              to="/admin/deposits/manual"
-              onClick={onClose}
-              className={`flex items-center gap-2 px-3 py-1.5 rounded text-sm font-medium focus:outline-none focus:ring
-                ${open ? "bg-blue-600 text-white hover:bg-blue-500" : "bg-blue-600 text-white hover:bg-blue-500 w-10 h-8 justify-center"}`}
-              aria-label="Create manual deposit"
-              title="Create manual deposit"
-            >
-              <span className="text-lg">➕</span>
-              {open && <span className="truncate">Create manual</span>}
-            </Link>
-
-            <button
-              onClick={onToggle}
-              className="ml-1 text-sm px-2 py-1 rounded hover:bg-gray-100 focus:outline-none focus:ring"
-              title={open ? "Collapse sidebar" : "Expand sidebar"}
-              aria-pressed={!!open}
-            >
-              {open ? "‹" : "›"}
-            </button>
-          </div>
+         
         </div>
 
         <nav className="flex-1 px-2 py-4 space-y-1 text-sm overflow-auto" role="navigation" aria-label="Main">
