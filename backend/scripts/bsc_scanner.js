@@ -231,8 +231,7 @@ await user.save();
 await Pending.deleteOne({ _id: p._id });
 console.log("Finalize done for", p.ref, "depositId:", created._id);
 
-    console.log("Finalize done for", p.ref);
-  } catch (e) {
+   } catch (e) {
     console.error("finalizePending error:", e);
   }
 }
