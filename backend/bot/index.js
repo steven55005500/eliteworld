@@ -264,7 +264,7 @@ bot.on("message", async (msg) => {
     try { bot.sendMessage(msg.chat.id, "❌ Error contacting AI. Try later."); } catch(e){}
   }
 });
-
+//dekha hai
 // graceful handlers (unchanged)...
 process.on("uncaughtException", async (err) => {
   console.error("uncaughtException:", err);
