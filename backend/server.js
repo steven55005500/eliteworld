@@ -207,6 +207,8 @@ try {
  * Protected by header x-bot-secret (set to BOT_INTERNAL_SECRET in .env)
  */
 app.post('/internal/tg-sync', async (req, res) => {
+    console.log('/internal/tg-sync invoked. headers:', req.headers);
+  console.log('/internal/tg-sync query:', req.query);
   try {
     const secret = req.headers['x-bot-secret'];
     if (secret !== process.env.BOT_INTERNAL_SECRET) {
