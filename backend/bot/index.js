@@ -123,10 +123,13 @@ bot.on("polling_error", async (err) => {
   }
 });
 
+
 // ---- /start with WebApp button that includes one-time token ----
 bot.onText(/\/start/, async (msg) => {
   const chatId = msg.chat.id;
   const tgUser = msg.from;
+  
+console.log("WEBAPP URL ->", webAppUrl);
 
   // Basic welcome text
   const text = `👋 Welcome!\n\nTo connect your Telegram with your EliteWorld account:\n1. Go to your account on the website\n2. Open *Profile → Connect Telegram*\n3. Generate a code\n4. Send it here like:\n\n\`/auth ABCD-1234\`\n\nYou can also open the mini-app below to continue.`;
