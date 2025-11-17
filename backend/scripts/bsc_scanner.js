@@ -3,7 +3,7 @@
 const { ethers } = require("ethers");
 const mongoose = require("mongoose");
 const path = require("path");
-const axios = require("axios"); // <-- added
+const axios = require("axios");
 
 // Project root and env
 const PROJECT_ROOT = path.resolve(__dirname, ".."); // backend/
@@ -38,31 +38,84 @@ const CONFIRMATIONS = Number(process.env.CONFIRMATIONS || 1);
 // throttle / retry settings
 const MIN_GETLOGS_GAP_MS = Number(process.env.MIN_GETLOGS_GAP_MS || 40);
 const MAX_LOG_BATCH = Number(process.env.MAX_LOG_BATCH || 8);
+const PROVIDER_COOLDOWN_MS = Number(process.env.PROVIDER_COOLDOWN_MS || 5 * 60 * 1000); // default 5min
 
 // helper sleep
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 
-// resilient executor that rotates providers on failures
+/* ---------- provider state + improved rotation with cooldown ---------- */
+// providerStates: Map url -> { failedAt: number|null, failures: number }
+const providerStates = new Map(RPC_LIST.map(url => [url, { failedAt: null, failures: 0 }]));
+
+function markProviderFailure(url, err) {
+  const st = providerStates.get(url) || { failedAt: null, failures: 0 };
+  st.failedAt = Date.now();
+  st.failures = (st.failures || 0) + 1;
+  providerStates.set(url, st);
+  console.warn(`[provider] mark failure ${url} (failures=${st.failures}) reason: ${String(err?.message||err)}`);
+}
+
+function clearProviderFailure(url) {
+  const st = providerStates.get(url);
+  if (!st) return;
+  st.failedAt = null;
+  st.failures = 0;
+  providerStates.set(url, st);
+}
+
+function isProviderInCooldown(url) {
+  const st = providerStates.get(url);
+  if (!st || !st.failedAt) return false;
+  return (Date.now() - st.failedAt) < PROVIDER_COOLDOWN_MS;
+}
+
+function pickNextProviderUrl() {
+  // try to find first non-cooldown provider starting from rpcIdx
+  for (let i = 0; i < RPC_LIST.length; i++) {
+    const idx = (rpcIdx + i) % RPC_LIST.length;
+    const url = RPC_LIST[idx];
+    if (!isProviderInCooldown(url)) {
+      rpcIdx = idx; // advance pointer for next time
+      return url;
+    }
+  }
+  // all are in cooldown
+  return null;
+}
+
+/* ---------- resilient executor that rotates providers on failures ---------- */
 async function tryWithRotation(fn, opts = {}) {
   const tries = Math.max(1, Math.min(RPC_LIST.length, opts.maxTries || RPC_LIST.length));
   let lastErr;
   for (let i = 0; i < tries; i++) {
-    const rpcUrl = currentRpc();
-    const provider = makeProvider(rpcUrl);
+    const url = pickNextProviderUrl();
+    if (!url) {
+      // everyone cooling — surface special error so caller can fallback to Etherscan quickly
+      const e = new Error("all_providers_in_cooldown");
+      e.code = "ALL_PROVIDERS_IN_COOLDOWN";
+      throw e;
+    }
+    const provider = makeProvider(url);
     try {
-      return await fn(provider);
+      const res = await fn(provider);
+      // success -> clear any prior failure record for this provider
+      clearProviderFailure(url);
+      return res;
     } catch (err) {
       lastErr = err;
-      console.warn(`Provider ${rpcUrl} failed: ${err?.message || err}. Rotating provider.`);
-      nextRpcIdx();
-      // small pause before next try
-      await sleep(50 + Math.floor(Math.random() * 120));
+      // mark failure and rotate
+      markProviderFailure(url, err);
+      rpcIdx = (rpcIdx + 1) % RPC_LIST.length;
+      // small pause (longer on rate-limit)
+      const msg = String(err?.message || "");
+      const isRate = msg.includes("-32005") || /rate\s*limit/i.test(msg) || /limit exceeded/i.test(msg) || /triggered rate limit/i.test(msg);
+      await sleep(isRate ? (200 + Math.floor(Math.random()*800)) : (50 + Math.floor(Math.random()*120)));
     }
   }
   throw lastErr;
 }
 
-// getLogs with retries+backoff using current provider (but tryWithRotation wraps provider rotation)
+/* ---------- getLogs with retries+backoff using current provider ---------- */
 async function getLogsWithRetries(provider, filter, maxRetries = 5) {
   const base = 200;
   const jitter = 150;
@@ -71,7 +124,7 @@ async function getLogsWithRetries(provider, filter, maxRetries = 5) {
       return await provider.getLogs(filter);
     } catch (err) {
       const msg = String(err?.message || err);
-      const isRateLimit = msg.includes("-32005") || /rate\s*limit/i.test(msg) || /getLogs.*rate/i.test(msg);
+      const isRateLimit = msg.includes("-32005") || /rate\s*limit/i.test(msg) || /getLogs.*rate/i.test(msg) || /limit exceeded/i.test(msg);
       if (!isRateLimit || attempt === maxRetries) throw err;
       const delay = Math.round(base * Math.pow(2, attempt) + (Math.random() * jitter));
       console.warn(`getLogs rate-limited (attempt ${attempt+1}/${maxRetries}), backing off ${delay}ms — ${msg}`);
@@ -102,7 +155,7 @@ async function getLogsFromEtherscan(fromBlock, toBlock) {
   try {
     const apiKey = process.env.ETHERSCAN_API_KEY || process.env.BSCSCAN_APIKEY || process.env.BSCSCAN_API_KEY;
     if (!apiKey) {
-      console.warn("ETHERSCAN_API_KEY not set; skipping etherscan/bscscan fallback.");
+      // no key available
       return [];
     }
 
@@ -121,13 +174,13 @@ async function getLogsFromEtherscan(fromBlock, toBlock) {
       apikey: apiKey
     };
 
-    // BSC uses api.bscscan.com
     const res = await axios.get("https://api.bscscan.com/api", { params, timeout: 15000 });
     if (!res || !res.data) return [];
-    // res.data.result expected to be array of logs when status=1
-    // when no logs found, BscScan may return status: "0" and result: "No records found"
-    if (Array.isArray(res.data.result)) return res.data.result;
-    // fallback: if result is string or object, normalize to empty array
+    // when success, res.data.status === "1" and result array present
+    if (Array.isArray(res.data.result)) {
+      // BscScan returns logs with fields similar to provider logs (but check types)
+      return res.data.result;
+    }
     return [];
   } catch (e) {
     console.warn("Etherscan/BscScan fallback failed:", e.message || e);
@@ -135,10 +188,6 @@ async function getLogsFromEtherscan(fromBlock, toBlock) {
   }
 }
 
-/* ---------------- fetchLogsForBlockOrRange (provider-first, then etherscan) ---------------- */
-/**
- * Tries provider single-block -> provider small-range -> Etherscan single-block -> Etherscan range
- */
 /* ---------------- fetchLogsForBlockOrRange (BscScan-first, then providers) ---------------- */
 /**
  * Tries Etherscan/BscScan single-block -> Etherscan range -> provider single-block -> provider small-range
@@ -182,7 +231,11 @@ async function fetchLogsForBlockOrRange(blockNum) {
     }, { maxTries: RPC_LIST.length });
     if (Array.isArray(logs) && logs.length) return logs;
   } catch (err) {
-    console.warn(`single-block provider getLogs failed for ${blockNum}: ${err?.message || err}.`);
+    if (err && err.code === "ALL_PROVIDERS_IN_COOLDOWN") {
+      console.warn("All providers in cooldown when trying single-block provider getLogs. Proceeding to no-provider fallback (none).");
+    } else {
+      console.warn(`single-block provider getLogs failed for ${blockNum}: ${err?.message || err}.`);
+    }
   }
 
   // 4) Provider small-range fallback
@@ -199,7 +252,6 @@ async function fetchLogsForBlockOrRange(blockNum) {
   // nothing found
   return [];
 }
-
 
 /* ---------------- Mongo connect + token init + lastBlock ---------------- */
 async function connectMongo() {
@@ -231,10 +283,15 @@ async function initToken() {
 let lastCheckedBlock = 0n;
 async function initLastBlock() {
   // use rotation for blockNumber
-  const bn = await tryWithRotation(p => p.getBlockNumber());
-  lastCheckedBlock = BigInt(bn) - BigInt(1 + CONFIRMATIONS);
-  if (lastCheckedBlock < 0n) lastCheckedBlock = 0n;
-  console.log("Starting scan at block", String(lastCheckedBlock));
+  try {
+    const bn = await tryWithRotation(p => p.getBlockNumber());
+    lastCheckedBlock = BigInt(bn) - BigInt(1 + CONFIRMATIONS);
+    if (lastCheckedBlock < 0n) lastCheckedBlock = 0n;
+    console.log("Starting scan at block", String(lastCheckedBlock));
+  } catch (e) {
+    console.error("initLastBlock failed (no RPC available):", e?.message || e);
+    process.exit(1);
+  }
 }
 
 /* ---------------- matching helpers — unchanged ---------------- */
@@ -377,14 +434,19 @@ async function scanLoop() {
           const logs = await fetchLogsForBlockOrRange(blockNum);
           for (const log of logs) {
             try {
-              const raw = BigInt(log.data || "0x0");
+              // BscScan and provider logs both have 'data'. Some fields may differ (ethers provider returns bigint-friendly),
+              // so coerce safely:
+              const dataHex = (log.data !== undefined) ? String(log.data) : "0x0";
+              const raw = BigInt(dataHex);
+              // transactionHash field name may be 'transactionHash' (provider) or 'transactionHash' (bscscan) — both same
+              const txHash = log.transactionHash || log.transactionhash || log.transactionHash;
               const pending = await findMatchingPendingToken(DEPOSIT_ADDR, raw, block.timestamp);
               if (pending) {
-                console.log("Found matching token pending:", pending.ref, "txLog:", log.transactionHash);
-                pending.status = "received"; pending.txHash = log.transactionHash; await pending.save();
-                await finalizePending(pending, log.transactionHash);
+                console.log("Found matching token pending:", pending.ref, "txLog:", txHash);
+                pending.status = "received"; pending.txHash = txHash; await pending.save();
+                await finalizePending(pending, txHash);
               } else {
-                console.log("Token transfer to deposit address but no pending matched:", String(ethers.formatUnits(raw, tokenDecimals)), "tx:", log.transactionHash);
+                console.log("Token transfer to deposit address but no pending matched:", String(ethers.formatUnits(raw, tokenDecimals)), "tx:", txHash);
               }
             } catch (le) { console.warn("Error processing token log", le.message || le); }
           }
