@@ -3,6 +3,7 @@
 const { ethers } = require("ethers");
 const mongoose = require("mongoose");
 const path = require("path");
+const axios = require("axios"); // <-- added
 
 // Project root and env
 const PROJECT_ROOT = path.resolve(__dirname, ".."); // backend/
@@ -91,33 +92,108 @@ async function throttledGetLogs(provider, filter) {
   return getLogsWithRetries(provider, filter);
 }
 
-// fetch logs for a block with single-block attempt then small-range fallback (uses provider rotation)
+/* ---------- ETHERSCAN / BSCSCAN FALLBACK ---------- */
+/**
+ * Use BscScan (Etherscan V2 unified key also works) indexed API as fallback for logs.
+ * Requires ETHERSCAN_API_KEY in .env (BscScan/Etherscan API key).
+ * Uses api.bscscan.com endpoint which is the BSC explorer API.
+ */
+async function getLogsFromEtherscan(fromBlock, toBlock) {
+  try {
+    const apiKey = process.env.ETHERSCAN_API_KEY || process.env.BSCSCAN_APIKEY || process.env.BSCSCAN_API_KEY;
+    if (!apiKey) {
+      console.warn("ETHERSCAN_API_KEY not set; skipping etherscan/bscscan fallback.");
+      return [];
+    }
+
+    const contract = TOKEN_CONTRACT;
+    if (!contract) return [];
+
+    const depositHex = DEPOSIT_ADDR.replace(/^0x/i, "").toLowerCase();
+    const params = {
+      module: "logs",
+      action: "getLogs",
+      address: contract,
+      fromBlock: String(fromBlock),
+      toBlock: String(toBlock),
+      topic0: ethers.id("Transfer(address,address,uint256)"),
+      topic2: "0x" + depositHex.padStart(64, "0"),
+      apikey: apiKey
+    };
+
+    // BSC uses api.bscscan.com
+    const res = await axios.get("https://api.bscscan.com/api", { params, timeout: 15000 });
+    if (!res || !res.data) return [];
+    // res.data.result expected to be array of logs when status=1
+    // when no logs found, BscScan may return status: "0" and result: "No records found"
+    if (Array.isArray(res.data.result)) return res.data.result;
+    // fallback: if result is string or object, normalize to empty array
+    return [];
+  } catch (e) {
+    console.warn("Etherscan/BscScan fallback failed:", e.message || e);
+    return [];
+  }
+}
+
+/* ---------------- fetchLogsForBlockOrRange (provider-first, then etherscan) ---------------- */
+/**
+ * Tries provider single-block -> provider small-range -> Etherscan single-block -> Etherscan range
+ */
 async function fetchLogsForBlockOrRange(blockNum) {
+  if (!TOKEN_CONTRACT) return [];
+
   const transferTopic = ethers.id("Transfer(address,address,uint256)");
   const depositHex = DEPOSIT_ADDR.replace(/^0x/i, "").toLowerCase();
   const toTopic = "0x" + depositHex.padStart(64, "0");
 
   const singleFilter = { address: TOKEN_CONTRACT, fromBlock: blockNum, toBlock: blockNum, topics: [transferTopic, null, toTopic] };
 
-  // try with rotation wrapper: it provides a provider to the inner function
+  // 1) provider single-block (fast)
   try {
-    return await tryWithRotation(async (provider) => {
+    const logs = await tryWithRotation(async (provider) => {
       return await throttledGetLogs(provider, singleFilter);
     }, { maxTries: RPC_LIST.length });
+    if (Array.isArray(logs) && logs.length) return logs;
   } catch (err) {
-    console.warn(`single-block getLogs failed for ${blockNum}: ${err?.message || err}. Trying small range fallback.`);
-    // fallback range
-    const fromB = Math.max(0, blockNum - MAX_LOG_BATCH + 1);
-    const rangeFilter = { address: TOKEN_CONTRACT, fromBlock: fromB, toBlock: blockNum, topics: [transferTopic, null, toTopic] };
-    try {
-      return await tryWithRotation(async (provider) => {
-        return await getLogsWithRetries(provider, rangeFilter, 6);
-      }, { maxTries: RPC_LIST.length });
-    } catch (err2) {
-      console.warn(`range fallback also failed for blocks ${fromB}-${blockNum}: ${err2?.message || err2}`);
-      return [];
-    }
+    console.warn(`single-block provider getLogs failed for ${blockNum}: ${err?.message || err}.`);
   }
+
+  // 2) provider small-range fallback
+  const fromB = Math.max(0, blockNum - MAX_LOG_BATCH + 1);
+  const rangeFilter = { address: TOKEN_CONTRACT, fromBlock: fromB, toBlock: blockNum, topics: [transferTopic, null, toTopic] };
+  try {
+    const logs2 = await tryWithRotation(async (provider) => {
+      return await getLogsWithRetries(provider, rangeFilter, 6);
+    }, { maxTries: RPC_LIST.length });
+    if (Array.isArray(logs2) && logs2.length) return logs2;
+  } catch (err2) {
+    console.warn(`provider range fallback failed for blocks ${fromB}-${blockNum}: ${err2?.message || err2}`);
+  }
+
+  // 3) Etherscan/BscScan single-block fallback
+  try {
+    const esSingle = await getLogsFromEtherscan(blockNum, blockNum);
+    if (Array.isArray(esSingle) && esSingle.length) {
+      console.log(`BscScan fallback returned ${esSingle.length} logs for block ${blockNum}`);
+      return esSingle;
+    }
+  } catch (e) {
+    console.warn("BscScan single-block fallback error:", e?.message || e);
+  }
+
+  // 4) Etherscan/BscScan range fallback
+  try {
+    const esRange = await getLogsFromEtherscan(fromB, blockNum);
+    if (Array.isArray(esRange) && esRange.length) {
+      console.log(`BscScan fallback returned ${esRange.length} logs for blocks ${fromB}-${blockNum}`);
+      return esRange;
+    }
+  } catch (e2) {
+    console.warn("BscScan range fallback error:", e2?.message || e2);
+  }
+
+  // nothing found or all failed
+  return [];
 }
 
 /* ---------------- Mongo connect + token init + lastBlock ---------------- */
@@ -201,37 +277,37 @@ async function finalizePending(pending, txHash) {
     const priorDeposits = await Deposit.countDocuments({ userId: user.userId });
     const preSettle = await settleUserLots(user);
 
-// create deposit with on-chain / credited metadata so admin UI won't show it as manual/pending
-const created = await Deposit.create({
-  userId: user.userId,
-  ref: p.ref,
-  amount: Math.round((num || 0) * 1e4) / 1e4,
-  network: p.network || "BSC/BEP20",
-  method: p.method || "onchain",
-  txHash: txHash || p.txHash || null,
-  status: "confirmed",
-  credited: true,
-  creditedAt: new Date(),
-  processedAt: new Date(),
-  adminConfirmedBy: "scanner",
-  adminConfirmedAt: new Date(),
-});
+    // create deposit with on-chain / credited metadata so admin UI won't show it as manual/pending
+    const created = await Deposit.create({
+      userId: user.userId,
+      ref: p.ref,
+      amount: Math.round((num || 0) * 1e4) / 1e4,
+      network: p.network || "BSC/BEP20",
+      method: p.method || "onchain",
+      txHash: txHash || p.txHash || null,
+      status: "confirmed",
+      credited: true,
+      creditedAt: new Date(),
+      processedAt: new Date(),
+      adminConfirmedBy: "scanner",
+      adminConfirmedAt: new Date(),
+    });
 
-// increment user's app balance (totalEarned) and run referral + lots + tradePower
-user.totalEarned = Number((user.totalEarned || 0)) + Number(num || 0);
-await payReferralOnDeposit(user, num, { priorDeposits }).catch(e => {
-  console.error("payReferralOnDeposit failed (scanner):", e);
-});
-// update tradePower and create lot
-user.tradePower = Math.round((preTP + num) * 1e4) / 1e4;
-makeNewLotForDeposit(user, num, { baseTP: preTP });
-await user.save();
+    // increment user's app balance (totalEarned) and run referral + lots + tradePower
+    user.totalEarned = Number((user.totalEarned || 0)) + Number(num || 0);
+    await payReferralOnDeposit(user, num, { priorDeposits }).catch(e => {
+      console.error("payReferralOnDeposit failed (scanner):", e);
+    });
+    // update tradePower and create lot
+    user.tradePower = Math.round((preTP + num) * 1e4) / 1e4;
+    makeNewLotForDeposit(user, num, { baseTP: preTP });
+    await user.save();
 
-// remove pending after successful finalize
-await Pending.deleteOne({ _id: p._id });
-console.log("Finalize done for", p.ref, "depositId:", created._id);
+    // remove pending after successful finalize
+    await Pending.deleteOne({ _id: p._id });
+    console.log("Finalize done for", p.ref, "depositId:", created._id);
 
-   } catch (e) {
+  } catch (e) {
     console.error("finalizePending error:", e);
   }
 }
