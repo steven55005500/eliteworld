@@ -27,8 +27,8 @@ mongoose.connect(process.env.MONGO_URI)
   .then(() => console.log("Mongo connected for bot"))
   .catch(e => { console.error("Mongo connect failed", e); process.exit(1); });
 
-// ---- BOT ----
-const bot = new TelegramBot(TELEGRAM_TOKEN, { polling: true });
+// ---- BOT (safe init: do NOT immediately enable polling) ----
+const bot = new TelegramBot(TELEGRAM_TOKEN, { polling: false });
 
 // ---- OPENAI ----
 const openai = new OpenAI({ apiKey: OPENAI_KEY });
@@ -71,6 +71,35 @@ async function requestOneTimeToken(tgUser) {
     return null;
   }
 }
+
+// ---- start polling safely (delete webhook first) ----
+(async () => {
+  try {
+    // Try to remove existing webhook (idempotent)
+    try {
+      // note: node-telegram-bot-api method name is deleteWebHook()
+      await bot.deleteWebHook();
+      console.log("Deleted existing webhook (if any).");
+    } catch (delErr) {
+      // log but continue — deleteWebHook sometimes errors depending on lib/version; we still attempt polling
+      console.warn("Warning: deleteWebHook failed or not supported:", delErr?.message || delErr);
+    }
+
+    // Start polling explicitly
+    await bot.startPolling();
+    console.log("Bot started with polling.");
+  } catch (e) {
+    console.error("Failed to start polling:", (e?.response && e.response.data) || e?.message || e);
+    // exit so supervisor can restart; prevents half-broken state
+    process.exit(1);
+  }
+})();
+
+// ---- listen for polling errors and log them ----
+bot.on("polling_error", (err) => {
+  console.error("polling_error:", (err?.response && err.response.data) || err?.message || err);
+  // optionally: process.exit(1); // Uncomment to let process supervisor restart the process on polling errors
+});
 
 // ---- /start with WebApp button that includes one-time token ----
 bot.onText(/\/start/, async (msg) => {
@@ -214,4 +243,17 @@ bot.on("message", async (msg) => {
 // graceful handlers
 process.on("uncaughtException", (err) => { console.error("uncaughtException:", err); process.exit(1); });
 process.on("unhandledRejection", (reason) => { console.error("unhandledRejection:", reason); });
-process.on("SIGINT", () => { console.log("Shutting down..."); bot.stopPolling(); mongoose.disconnect().then(()=>process.exit(0)); });
+process.on("SIGINT", async () => {
+  try {
+    console.log("Shutting down... Stopping polling and closing mongo.");
+    await bot.stopPolling();
+  } catch (e) {
+    console.warn("Error stopping polling:", e?.message || e);
+  }
+  try {
+    await mongoose.disconnect();
+  } catch (e) {
+    console.warn("Error disconnecting mongoose:", e?.message || e);
+  }
+  process.exit(0);
+});
