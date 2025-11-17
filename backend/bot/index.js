@@ -54,13 +54,17 @@ async function getLinkedUserId(chatId) {
 }
 
 // ---- helper: request one-time token from server ----
+// ---- helper: request one-time token from server ----
 async function requestOneTimeToken(tgUser) {
   try {
     const resp = await axios.post(
       `${BOT_BASE_URL}/internal/tg-sync`,
       { tgUser },
       {
-        headers: { 'x-bot-secret': BOT_INTERNAL_SECRET, 'content-type': 'application/json' },
+        headers: {
+          Authorization: `Bearer ${BOT_INTERNAL_SECRET}`,
+          'content-type': 'application/json'
+        },
         timeout: 6000
       }
     );
@@ -71,6 +75,7 @@ async function requestOneTimeToken(tgUser) {
     return null;
   }
 }
+
 
 // ---- start polling safely (delete webhook first)----
 (async () => {

@@ -207,12 +207,20 @@ try {
  * Protected by header x-bot-secret (set to BOT_INTERNAL_SECRET in .env)
  */
 app.post('/internal/tg-sync', async (req, res) => {
-    console.log('/internal/tg-sync invoked. headers:', req.headers);
-  console.log('/internal/tg-sync query:', req.query);
   try {
-    const secret = req.headers['x-bot-secret'];
-    if (secret !== process.env.BOT_INTERNAL_SECRET) {
-      console.warn('/internal/tg-sync: forbidden (bad secret)');
+    // DEBUG: log headers once (temporary - remove after debugging)
+    console.log('/internal/tg-sync invoked. headers:', {
+      'x-bot-secret': req.headers['x-bot-secret'],
+      authorization: req.headers['authorization'],
+    });
+
+    // accept either x-bot-secret or Authorization: Bearer <secret>
+    const authHeader = req.headers['authorization'] || '';
+    const bearerMatch = typeof authHeader === 'string' ? authHeader.match(/^Bearer\s+(.+)$/i) : null;
+    const headerSecret = req.headers['x-bot-secret'] || (bearerMatch ? bearerMatch[1] : null);
+
+    if (!headerSecret || headerSecret !== process.env.BOT_INTERNAL_SECRET) {
+      console.warn('/internal/tg-sync: forbidden (bad or missing secret)');
       return res.status(403).json({ error: 'forbidden' });
     }
 
@@ -228,7 +236,6 @@ app.post('/internal/tg-sync', async (req, res) => {
         telegramId: tgUser.id,
         name: `${tgUser.first_name || ''} ${tgUser.last_name || ''}`.trim(),
         userId: publicId,
-        // password/referralId placeholders; adjust to your real flow
         password: 'bot-created',
         referralId: `REF-${publicId}`
       });
@@ -246,6 +253,7 @@ app.post('/internal/tg-sync', async (req, res) => {
     return res.status(500).json({ error: 'server_error' });
   }
 });
+
 
 /**
  * Consume one-time token and return session token for frontend
