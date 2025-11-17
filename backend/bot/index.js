@@ -125,40 +125,45 @@ bot.on("polling_error", async (err) => {
 
 
 // ---- /start with WebApp button that includes one-time token ----
+// ---- /start with WebApp button that includes one-time token ----
 bot.onText(/\/start/, async (msg) => {
-  const chatId = msg.chat.id;
-  const tgUser = msg.from;
-  
-console.log("WEBAPP URL ->", webAppUrl);
-
-  // Basic welcome text
-  const text = `👋 Welcome!\n\nTo connect your Telegram with your EliteWorld account:\n1. Go to your account on the website\n2. Open *Profile → Connect Telegram*\n3. Generate a code\n4. Send it here like:\n\n\`/auth ABCD-1234\`\n\nYou can also open the mini-app below to continue.`;
-
-  // Try to obtain a one-time token from backend so the webapp can auto-login
-  const oneTimeToken = await requestOneTimeToken(tgUser);
-
-  // Build URL: prefer token param if available
-  const webAppBase = `${FRONTEND_URL}/tg`;
-  const webAppUrl = oneTimeToken ? `${webAppBase}?token=${encodeURIComponent(oneTimeToken)}&source=telegram` : `${webAppBase}?source=telegram`;
-
-  const replyOptions = {
-    parse_mode: "Markdown",
-    reply_markup: {
-      inline_keyboard: [
-        [{ text: "Open EliteWorld (in Telegram)", web_app: { url: webAppUrl } }],
-        [{ text: "Open on website", url: webAppUrl }]
-      ]
-    }
-  };
-
   try {
+    const chatId = msg.chat.id;
+    const tgUser = msg.from;
+
+    // Basic welcome text
+    const text = `👋 Welcome!\n\nTo connect your Telegram with your EliteWorld account:\n1. Go to your account on the website\n2. Open *Profile → Connect Telegram*\n3. Generate a code\n4. Send it here like:\n\n\`/auth ABCD-1234\`\n\nYou can also open the mini-app below to continue.`;
+
+    // Try to obtain a one-time token from backend so the webapp can auto-login
+    const oneTimeToken = await requestOneTimeToken(tgUser);
+
+    // Build URL: prefer token param if available
+    const webAppBase = `${FRONTEND_URL}/tg`;
+    const webAppUrl = oneTimeToken
+      ? `${webAppBase}?token=${encodeURIComponent(oneTimeToken)}&source=telegram`
+      : `${webAppBase}?source=telegram`;
+
+    // DEBUG: log the URL (keep it for now to test; remove after)
+    console.log("WEBAPP URL ->", webAppUrl);
+
+    const replyOptions = {
+      parse_mode: "Markdown",
+      reply_markup: {
+        inline_keyboard: [
+          [{ text: "Open EliteWorld (in Telegram)", web_app: { url: webAppUrl } }],
+          [{ text: "Open on website", url: webAppUrl }]
+        ]
+      }
+    };
+
     await bot.sendMessage(chatId, text, replyOptions);
     console.log(`/start handled for chatId=${chatId} user=${tgUser.username || tgUser.id} tokenPresent=${!!oneTimeToken}`);
   } catch (err) {
-    console.error("sendMessage /start error:", err);
-    try { await bot.sendMessage(chatId, "Welcome! Use /auth CODE to link your account."); } catch(e){/* ignore */ }
+    console.error("Error in /start handler:", err?.message || err);
+    try { await bot.sendMessage(msg.chat.id, "❌ Something went wrong. Try again later."); } catch(e){/* ignore */ }
   }
 });
+
 
 // ---- /auth CODE handler (atomic findOneAndUpdate) ---
 bot.onText(/^\/auth\s+([A-Za-z0-9\-]+)$/i, async (msg, match) => {
