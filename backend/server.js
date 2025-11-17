@@ -175,7 +175,7 @@ const safeMount = (path, mod) => {
     app.use(path, require(mod));
     console.log(`Mounted ${path}`);
   } catch (e) {
-    console.warn(`Missing route file: ${mod}`);
+    console.warn(`Failed to mount ${mod}:`, e.stack || e.message || e);
   }
 };
 

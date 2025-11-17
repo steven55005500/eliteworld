@@ -10,12 +10,14 @@ const Bottleneck = require("bottleneck");
 const axios = require("axios");
 
 // ---- ENV ----
+// IMPORTANT: BOT_BACKEND_URL should point to your backend (where /internal/tg-sync lives).
 const TELEGRAM_TOKEN = process.env.TELEGRAM_TOKEN;
 const OPENAI_KEY = process.env.OPENAI_API_KEY;
-const BOT_BASE_URL = (process.env.BOT_BASE_URL || "http://localhost:3000").replace(/\/$/, "");
-const FRONTEND_URL = (process.env.FRONTEND_URL || BOT_BASE_URL).replace(/\/$/, "");
+// prefer explicit BACKEND url; fallback to localhost:5000 (backend) instead of frontend port 3000
+const BOT_BASE_URL = (process.env.BOT_BACKEND_URL || process.env.BOT_BASE_URL || "http://localhost:5000").replace(/\/$/, "");
+const FRONTEND_URL = (process.env.FRONTEND_URL || process.env.BOT_FRONTEND_URL || "http://localhost:3000").replace(/\/$/, "");
 const MAX_CONTEXT = Number(process.env.MAX_CONTEXT || 6);
-const BOT_INTERNAL_SECRET = process.env.BOT_INTERNAL_SECRET;
+const BOT_INTERNAL_SECRET = (process.env.BOT_INTERNAL_SECRET || "").trim();
 
 if (!TELEGRAM_TOKEN || !OPENAI_KEY || !process.env.MONGO_URI || !BOT_INTERNAL_SECRET) {
   console.error("Missing TELEGRAM_TOKEN / OPENAI_API_KEY / MONGO_URI / BOT_INTERNAL_SECRET");
@@ -49,46 +51,52 @@ const limiter = new Bottleneck({ maxConcurrent: 1, minTime: 800 });
 
 // ---- helper: get linked userId ---
 async function getLinkedUserId(chatId) {
-  const link = await TgLink.findOne({ chatId });
+  const link = await TgLink.findOne({ chatId: String(chatId) });
   return link ? link.userId : null;
 }
 
 // ---- helper: request one-time token from server ----
-// ---- helper: request one-time token from server ----
 async function requestOneTimeToken(tgUser) {
-  try {
-    const resp = await axios.post(
-      `${BOT_BASE_URL}/internal/tg-sync`,
-      { tgUser },
-      {
-        headers: {
-          Authorization: `Bearer ${BOT_INTERNAL_SECRET}`,
-          'content-type': 'application/json'
-        },
-        timeout: 6000
-      }
-    );
-    if (resp?.data?.oneTimeToken) return resp.data.oneTimeToken;
-    return null;
-  } catch (err) {
-    console.error("requestOneTimeToken error:", (err?.response && err.response.data) || err?.message || err);
-    return null;
-  }
-}
+  const url = `${BOT_BASE_URL}/internal/tg-sync`;
+  const payload = { tgUser };
+  const headers = {
+    Authorization: `Bearer ${BOT_INTERNAL_SECRET}`,
+    "Content-Type": "application/json",
+    // include alternate header too — server accepts either
+    "x-bot-secret": BOT_INTERNAL_SECRET
+  };
 
+  // Try once, if network error retry one time
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      const resp = await axios.post(url, payload, { headers, timeout: 6000 });
+      if (resp?.data?.oneTimeToken) return resp.data.oneTimeToken;
+      console.warn("requestOneTimeToken: no token in response (attempt " + attempt + ")", { status: resp?.status, data: resp?.data });
+      return null;
+    } catch (err) {
+      const serverBody = err?.response?.data;
+      console.error(`requestOneTimeToken error (attempt ${attempt}):`, serverBody || err?.message || err);
+      // if client/network error and first attempt, continue to retry once
+      if (attempt === 1 && (!err.response || err.code === "ECONNABORTED" || err.code === "ENOTFOUND")) {
+        await new Promise(r => setTimeout(r, 400));
+        continue;
+      }
+      return null;
+    }
+  }
+  return null;
+}
 
 // ---- start polling safely (delete webhook first)----
 (async () => {
   try {
-    // Try to remove existing webhook (idempotent)
     try {
       await bot.deleteWebHook();
       console.log("Deleted existing webhook (if any).");
     } catch (delErr) {
-      console.warn("Warning: deleteWebHook failed or not supported:", delErr?.message || delErr);
+      console.warn("Warning: deleteWebHook failed or not supported (continuing):", delErr?.message || delErr);
     }
 
-    // Start polling explicitly
     await bot.startPolling();
     console.log("Bot started with polling.");
   } catch (e) {
@@ -104,51 +112,42 @@ bot.on("polling_error", async (err) => {
 
     // Detect Telegram 409 conflict caused by another getUpdates client
     const is409 = err && (
-      (err.code === 'ETELEGRAM' && (err.message || '').includes('409')) ||
-      (err?.response && err.response.statusCode === 409)
+      (err.code === 'ETELEGRAM' && String(err.message || "").includes('409')) ||
+      (err?.response && (err.response.status === 409 || err.response.statusCode === 409))
     );
 
     if (is409) {
       console.error("Detected ETELEGRAM 409 Conflict — another getUpdates client is active for this token.");
-      // Stop polling to avoid log spam and let operator fix duplicate instance
       try {
         await bot.stopPolling();
         console.log("Stopped polling due to 409 conflict.");
       } catch (stopErr) {
         console.warn("Error stopping polling after 409:", stopErr?.message || stopErr);
       }
-
-      // Give a short grace so logs flush, then exit with non-zero so supervisor/PM can restart if desired.
-      setTimeout(() => process.exit(1), 250);
+      // fail fast: exit so supervisor can restart (or operator can fix duplicate)
+      setTimeout(() => process.exit(1), 300);
     }
   } catch (handlerErr) {
     console.error("Error in polling_error handler:", handlerErr);
-    // last resort - exit
-    setTimeout(() => process.exit(1), 250);
+    setTimeout(() => process.exit(1), 300);
   }
 });
 
-
-// ---- /start with WebApp button that includes one-time token ----
 // ---- /start with WebApp button that includes one-time token ----
 bot.onText(/\/start/, async (msg) => {
   try {
     const chatId = msg.chat.id;
     const tgUser = msg.from;
 
-    // Basic welcome text
     const text = `👋 Welcome!\n\nTo connect your Telegram with your EliteWorld account:\n1. Go to your account on the website\n2. Open *Profile → Connect Telegram*\n3. Generate a code\n4. Send it here like:\n\n\`/auth ABCD-1234\`\n\nYou can also open the mini-app below to continue.`;
 
-    // Try to obtain a one-time token from backend so the webapp can auto-login
     const oneTimeToken = await requestOneTimeToken(tgUser);
 
-    // Build URL: prefer token param if available
     const webAppBase = `${FRONTEND_URL}/tg`;
     const webAppUrl = oneTimeToken
       ? `${webAppBase}?token=${encodeURIComponent(oneTimeToken)}&source=telegram`
       : `${webAppBase}?source=telegram`;
 
-    // DEBUG: log the URL (keep it for now to test; remove after)
     console.log("WEBAPP URL ->", webAppUrl);
 
     const replyOptions = {
@@ -169,14 +168,12 @@ bot.onText(/\/start/, async (msg) => {
   }
 });
 
-
 // ---- /auth CODE handler (atomic findOneAndUpdate) ---
 bot.onText(/^\/auth\s+([A-Za-z0-9\-]+)$/i, async (msg, match) => {
   const chatId = msg.chat.id;
   const code = match[1].toUpperCase();
 
   try {
-    // Atomic: find unused code and mark used
     const now = new Date();
     const auth = await TgAuthCode.findOneAndUpdate(
       { code: code, used: false, expiresAt: { $gt: now } },
@@ -185,15 +182,14 @@ bot.onText(/^\/auth\s+([A-Za-z0-9\-]+)$/i, async (msg, match) => {
     );
 
     if (auth) {
-      // remove existing TgLink for this userId or this chatId
-      await TgLink.deleteMany({ $or: [{ userId: auth.userId }, { chatId }] });
-      await TgLink.create({ userId: auth.userId, chatId, createdAt: new Date() });
+      await TgLink.deleteMany({ $or: [{ userId: auth.userId }, { chatId: String(chatId) }] });
+      await TgLink.create({ userId: auth.userId, chatId: String(chatId), createdAt: new Date() });
 
       console.log(`/auth success: linked userId=${auth.userId} chatId=${chatId}`);
       return bot.sendMessage(chatId, "✅ Telegram linked to your EliteWorld account!");
     }
 
-    // fallback to website API verify (server-level verify)
+    // fallback to website API verify
     try {
       const resp = await axios.post(
         `${BOT_BASE_URL}/api/telegram/verify-code`,
@@ -225,9 +221,7 @@ bot.on("message", async (msg) => {
     const chatId = msg.chat.id;
     const text = (msg.text || "").trim();
 
-    // ignore non-text messages
     if (!text) return;
-    // ignore commands handled elsewhere
     if (text.startsWith("/start") || text.startsWith("/auth")) return;
 
     const userId = await getLinkedUserId(chatId);
@@ -239,10 +233,7 @@ bot.on("message", async (msg) => {
       );
     }
 
-    // record user message into local context
     addContext(chatId, "user", text);
-
-    // show typing
     try { await bot.sendChatAction(chatId, "typing"); } catch(e){}
 
     let history = chatContext.get(chatId) || [];
@@ -263,7 +254,6 @@ bot.on("message", async (msg) => {
 
     addContext(chatId, "assistant", reply);
 
-    // send reply in Telegram-safe chunks
     for (let i = 0; i < reply.length; i += 3500) {
       const chunk = reply.slice(i, i + 3500);
       await bot.sendMessage(chatId, chunk);
@@ -275,34 +265,24 @@ bot.on("message", async (msg) => {
   }
 });
 
-// graceful handlers
+// graceful handlers (unchanged)...
 process.on("uncaughtException", async (err) => {
   console.error("uncaughtException:", err);
-  try {
-    await bot.stopPolling();
-  } catch (e) {
-    console.warn("Error stopping polling during uncaughtException:", e?.message || e);
-  }
-  try { await mongoose.disconnect(); } catch(e){/* ignore */}
+  try { await bot.stopPolling(); } catch (e) {}
+  try { await mongoose.disconnect(); } catch(e){}
   process.exit(1);
 });
-
 process.on("unhandledRejection", async (reason) => {
   console.error("unhandledRejection:", reason);
-  try {
-    await bot.stopPolling();
-  } catch (e) { /* ignore */ }
-  try { await mongoose.disconnect(); } catch(e){/* ignore */}
+  try { await bot.stopPolling(); } catch (e) {}
+  try { await mongoose.disconnect(); } catch(e){}
   process.exit(1);
 });
-
-// handle SIGINT and SIGTERM for clean shutdown
 async function gracefulShutdown(signal) {
   console.log(`Received ${signal}. Shutting down... Stopping polling and closing mongo.`);
   try { await bot.stopPolling(); } catch (e) { console.warn("Error stopping polling:", e?.message || e); }
   try { await mongoose.disconnect(); } catch (e) { console.warn("Error disconnecting mongoose:", e?.message || e); }
   setTimeout(() => process.exit(0), 100);
 }
-
 process.on("SIGINT", () => gracefulShutdown("SIGINT"));
 process.on("SIGTERM", () => gracefulShutdown("SIGTERM"));
