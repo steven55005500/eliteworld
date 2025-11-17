@@ -260,9 +260,7 @@ router.post("/finalize", auth, async (req, res) => {
       });
 
       // credit user
-      if (Number(num) > 0) {
-        await User.updateOne({ userId: user.userId }, { $inc: { totalEarned: Number(num) } });
-      }
+      
 
       // pay referrals (best-effort)
       try { await payReferralOnDeposit(user, num, { priorDeposits }); } catch (e) { console.error("Referral error:", e); }
@@ -306,10 +304,7 @@ const created = await Deposit.create({
 
 
     // credit user's totalEarned
-    if (Number(num) > 0) {
-      await User.updateOne({ userId: user.userId }, { $inc: { totalEarned: Number(num) } });
-    }
-
+  
     // referrals (best-effort)
     try { await payReferralOnDeposit(user, num, { priorDeposits }); } catch (refErr) { console.error("payReferralOnDeposit failed:", refErr); }
 
