@@ -13,6 +13,8 @@ import Transactions from "./user/pages/Transactions";
 import WithdrawalHistory from "./user/pages/IncomeHistory.jsx";
 import TradingStatusPage from "./user/pages/TradingStatusPage";
 import TradePowerPage from "./user/pages/TradePowerPage";
+import ConnectTelegram from "./user/pages/ConnectTelegram";
+
 
 /* ------------ Admin pages ------------ */
 import AdminLayout from "./admin//components/AdminLayout";         // <-- layout with Sidebar + topbar + Outlet
@@ -63,6 +65,7 @@ export default function App() {
           <Route path="/dashboard/trading" element={<RequireAuth><TradingStatusPage /></RequireAuth>} />
           <Route path="/dashboard/power" element={<RequireAuth><TradePowerPage /></RequireAuth>} />
           <Route path="/income-history" element={<RequireAuth><WithdrawalHistory /></RequireAuth>} />
+<Route path="/connect-telegram" element={<ConnectTelegram />} />
 
           {/* Admin login (public to admins) */}
           <Route path="/admin/login" element={<AdminLogin />} />

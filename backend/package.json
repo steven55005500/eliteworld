@@ -7,7 +7,8 @@
   "scripts": {
     "start": "node server.js",
     "dev": "nodemon server.js",
-    "scanner": "node scripts/checkPendingTokens.mjs"
+    "scanner": "node scripts/checkPendingTokens.mjs",
+    "bot":"node bot/index.js"
   },
   "keywords": [
     "eliteworld",
