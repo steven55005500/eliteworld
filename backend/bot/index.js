@@ -72,16 +72,14 @@ async function requestOneTimeToken(tgUser) {
   }
 }
 
-// ---- start polling safely (delete webhook first) ----
+// ---- start polling safely (delete webhook first)----
 (async () => {
   try {
     // Try to remove existing webhook (idempotent)
     try {
-      // note: node-telegram-bot-api method name is deleteWebHook()
       await bot.deleteWebHook();
       console.log("Deleted existing webhook (if any).");
     } catch (delErr) {
-      // log but continue — deleteWebHook sometimes errors depending on lib/version; we still attempt polling
       console.warn("Warning: deleteWebHook failed or not supported:", delErr?.message || delErr);
     }
 
@@ -90,15 +88,39 @@ async function requestOneTimeToken(tgUser) {
     console.log("Bot started with polling.");
   } catch (e) {
     console.error("Failed to start polling:", (e?.response && e.response.data) || e?.message || e);
-    // exit so supervisor can restart; prevents half-broken state
     process.exit(1);
   }
 })();
 
-// ---- listen for polling errors and log them ----
-bot.on("polling_error", (err) => {
-  console.error("polling_error:", (err?.response && err.response.data) || err?.message || err);
-  // optionally: process.exit(1); // Uncomment to let process supervisor restart the process on polling errors
+// ---- listen for polling errors and handle 409 conflict gracefully ----
+bot.on("polling_error", async (err) => {
+  try {
+    console.error("polling_error:", (err?.response && err.response.data) || err?.message || err);
+
+    // Detect Telegram 409 conflict caused by another getUpdates client
+    const is409 = err && (
+      (err.code === 'ETELEGRAM' && (err.message || '').includes('409')) ||
+      (err?.response && err.response.statusCode === 409)
+    );
+
+    if (is409) {
+      console.error("Detected ETELEGRAM 409 Conflict — another getUpdates client is active for this token.");
+      // Stop polling to avoid log spam and let operator fix duplicate instance
+      try {
+        await bot.stopPolling();
+        console.log("Stopped polling due to 409 conflict.");
+      } catch (stopErr) {
+        console.warn("Error stopping polling after 409:", stopErr?.message || stopErr);
+      }
+
+      // Give a short grace so logs flush, then exit with non-zero so supervisor/PM can restart if desired.
+      setTimeout(() => process.exit(1), 250);
+    }
+  } catch (handlerErr) {
+    console.error("Error in polling_error handler:", handlerErr);
+    // last resort - exit
+    setTimeout(() => process.exit(1), 250);
+  }
 });
 
 // ---- /start with WebApp button that includes one-time token ----
@@ -241,19 +263,33 @@ bot.on("message", async (msg) => {
 });
 
 // graceful handlers
-process.on("uncaughtException", (err) => { console.error("uncaughtException:", err); process.exit(1); });
-process.on("unhandledRejection", (reason) => { console.error("unhandledRejection:", reason); });
-process.on("SIGINT", async () => {
+process.on("uncaughtException", async (err) => {
+  console.error("uncaughtException:", err);
   try {
-    console.log("Shutting down... Stopping polling and closing mongo.");
     await bot.stopPolling();
   } catch (e) {
-    console.warn("Error stopping polling:", e?.message || e);
+    console.warn("Error stopping polling during uncaughtException:", e?.message || e);
   }
-  try {
-    await mongoose.disconnect();
-  } catch (e) {
-    console.warn("Error disconnecting mongoose:", e?.message || e);
-  }
-  process.exit(0);
+  try { await mongoose.disconnect(); } catch(e){/* ignore */}
+  process.exit(1);
 });
+
+process.on("unhandledRejection", async (reason) => {
+  console.error("unhandledRejection:", reason);
+  try {
+    await bot.stopPolling();
+  } catch (e) { /* ignore */ }
+  try { await mongoose.disconnect(); } catch(e){/* ignore */}
+  process.exit(1);
+});
+
+// handle SIGINT and SIGTERM for clean shutdown
+async function gracefulShutdown(signal) {
+  console.log(`Received ${signal}. Shutting down... Stopping polling and closing mongo.`);
+  try { await bot.stopPolling(); } catch (e) { console.warn("Error stopping polling:", e?.message || e); }
+  try { await mongoose.disconnect(); } catch (e) { console.warn("Error disconnecting mongoose:", e?.message || e); }
+  setTimeout(() => process.exit(0), 100);
+}
+
+process.on("SIGINT", () => gracefulShutdown("SIGINT"));
+process.on("SIGTERM", () => gracefulShutdown("SIGTERM"));
