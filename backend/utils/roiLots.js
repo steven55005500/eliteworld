@@ -43,23 +43,42 @@ function floorDays(from, to) {
   return Math.floor((to - from) / ONE_DAY);
 }
 
-async function settleUserLots(user, { session } = {}) {
+/**
+ * settleUserLots(user, { session, dryRun = false, skipSave = false } = {})
+ *
+ * - dryRun = true  => simulate credits, DO NOT mutate user or save to DB.
+ * - dryRun = false => apply credits to user and save (unless skipSave = true).
+ * - skipSave = true => do not call user.save(), even if not dryRun (useful when outer transaction manages save).
+ *
+ * Returns { totalCredited, lotsCredited }
+ */
+async function settleUserLots(user, { session, dryRun = false, skipSave = false } = {}) {
   initNewUserROI(user);
   const now = new Date();
   let totalCredited = 0;
   let lotsCredited = 0;
 
-  for (const lot of (user.roiLots || [])) {
+  // If dryRun, operate on a deep copy of lots so we don't mutate original user.roiLots
+  const workingLots = dryRun ? JSON.parse(JSON.stringify(user.roiLots || [])) : (user.roiLots || []);
+
+  for (const lotRaw of workingLots) {
+    // When dryRun we have plain objects; when not dryRun it's mongoose docs
+    const lot = lotRaw;
+
     if (lot.closed) continue;
     lot.maxDays      = Number(lot.maxDays || 20);
     lot.daysCredited = Number(lot.daysCredited || 0);
     lot.amount       = Number(lot.amount || 0);
     lot.snapshotROI  = Number(lot.snapshotROI || 0);
 
-    if (lot.daysCredited >= lot.maxDays) { lot.closed = true; continue; }
+    if (lot.daysCredited >= lot.maxDays) {
+      if (!dryRun) lot.closed = true;
+      continue;
+    }
     if (lot.snapshotROI <= 0 || lot.amount <= 0) continue;
 
-    const last    = lot.lastSettled ?? lot.startedAt;
+    // Normalize lastSettled / startedAt to Date
+    const last = lot.lastSettled ? new Date(lot.lastSettled) : new Date(lot.startedAt);
     const elapsed = floorDays(last, now);
     if (elapsed <= 0) continue;
 
@@ -67,36 +86,52 @@ async function settleUserLots(user, { session } = {}) {
     const daysToCredit = Math.min(elapsed, remaining);
     if (daysToCredit <= 0) continue;
 
+    // perDay = (amount * snapshotROI) / 100   <-- this is daily credit as money (already percent/day in original design)
     const perDay = r4((lot.amount * lot.snapshotROI) / 100);
     const credit = r4(perDay * daysToCredit);
 
-    lot.daysCredited += daysToCredit;
-    lot.lastSettled   = new Date(last.getTime() + daysToCredit * ONE_DAY);
-    if (lot.daysCredited >= lot.maxDays) lot.closed = true;
+    if (!dryRun) {
+      // increment persistent lot fields
+      lot.daysCredited += daysToCredit;
+      lot.lastSettled   = new Date(last.getTime() + daysToCredit * ONE_DAY);
+      if (lot.daysCredited >= lot.maxDays) lot.closed = true;
+    }
 
-    user.totalEarned = r4((user.totalEarned || 0) + credit);
+    if (!dryRun) {
+      user.totalEarned = r4((user.totalEarned || 0) + credit);
+    }
+
     totalCredited    = r4(totalCredited + credit);
     lotsCredited++;
   }
 
-  // aggregate mirrors (read-only helpers for old UI)
-  user.roiDaysCount   = (user.roiLots || []).reduce((s, l) => s + (l.daysCredited || 0), 0);
-  user.maxROIDays     = (user.roiLots || []).reduce((s, l) => s + (l.maxDays || 20), 0);
-  user.lastSettlement = now;
-  user.dailyROI       = getROI(user.tradePower || 0);
+  // If not dryRun, update mirrors from real user.roiLots
+  if (!dryRun) {
+    user.roiDaysCount   = (user.roiLots || []).reduce((s, l) => s + (l.daysCredited || 0), 0);
+    user.maxROIDays     = (user.roiLots || []).reduce((s, l) => s + (l.maxDays || 20), 0);
+    // update lastSettlement only if something was credited (to avoid touching lastSettlement on purely-read checks)
+    if (totalCredited > 0 || lotsCredited > 0) {
+      user.lastSettlement = now;
+    }
+    user.dailyROI       = getROI(user.tradePower || 0);
+  }
 
-  await user.save({ session });
+  // Persist only when not dryRun and skipSave is false
+  if (!dryRun && !skipSave) {
+    await user.save({ session });
+  }
+
   return { totalCredited, lotsCredited };
 }
 
-/* ---------- Create a new 20-day ROI lot (post-deposit slab) ---------- 
-   Pass the *pre-deposit* TP as baseTP to avoid double counting, 
+/* ---------- Create a new 20-day ROI lot (post-deposit slab) ----------
+   Pass the *pre-deposit* TP as baseTP to avoid double counting,
    regardless of route order.
 */
 function makeNewLotForDeposit(user, depositAmount, { baseTP } = {}) {
   initNewUserROI(user);
 
-  // ✅ FIX: properly grouped nullish + OR operator
+  // properly grouped nullish + OR operator
   const preTP = Number((baseTP ?? user.tradePower) || 0);
   const amt   = Number(depositAmount || 0);
   const snapshotROI = getROI(preTP + amt); // post-deposit slab

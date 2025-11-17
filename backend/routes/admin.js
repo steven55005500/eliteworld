@@ -364,10 +364,10 @@ router.post("/deposits/:id/approve", adminAuth, async (req, res) => {
 
     // Settle user's lots first (same as user flow)
     // NOTE: settleUserLots may mutate user.roiLots / totalEarned etc.
-    let preSettle;
-    try {
-      preSettle = await settleUserLots(user);
-    } catch (settleErr) {
+   let preSettle;
+try {
+  preSettle = await settleUserLots(user, { dryRun: true });
+} catch (settleErr) {
       console.error("settleUserLots failed during admin approve:", settleErr);
       preSettle = { totalCredited: 0 };
     }

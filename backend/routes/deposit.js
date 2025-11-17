@@ -32,7 +32,8 @@ router.post("/create", auth, async (req, res) => {
     const priorDeposits = await Deposit.countDocuments({ userId: user.userId });
 
     // 1) Settle existing lots
-    const preSettle = await settleUserLots(user);
+// 1) Simulate settlement only (don't mutate/save) — used for UI/creditedOnSettle display.
+const preSettle = await settleUserLots(user, { dryRun: true });
 
     // 2) Record this deposit
     await Deposit.create({ userId: user.userId, amount: r4(num) });
@@ -225,7 +226,8 @@ router.post("/finalize", auth, async (req, res) => {
     const num = Number(pending.amount || 0);
     const preTP = Number(user.tradePower || 0);
     const priorDeposits = await Deposit.countDocuments({ userId: user.userId });
-    const preSettle = await settleUserLots(user);
+// only simulate settlement for UI before we credit/credit-check
+const preSettle = await settleUserLots(user, { dryRun: true });
 
     // 4) Idempotency check — maybe txHash/ref already present (avoid double credit)
     const existingByTx = pending.txHash ? await Deposit.findOne({ txHash: pending.txHash, userId: user.userId }) : null;
