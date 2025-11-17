@@ -1,0 +1,40 @@
+<!doctype html>
+<html>
+  <head><meta charset="utf-8"><title>EliteWorld Telegram Entry</title></head>
+  <body>
+    <div id="status" style="font-family:system-ui, sans-serif; padding:20px;">Processing...</div>
+    <script>
+      (async () => {
+        const params = new URLSearchParams(window.location.search);
+        const token = params.get('token');
+        
+        if (!token) {
+          document.getElementById('status').innerText = 'No token provided. Open this via Telegram bot.';
+          return;
+        }
+
+        try {
+          const resp = await fetch('https://eliteworld-production.up.railway.app/auth/consume-token', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ token })
+          });
+
+          if (!resp.ok) {
+            const data = await resp.json().catch(()=>({ error: 'invalid' }));
+            document.getElementById('status').innerText = 'Error: ' + (data.error || data.message || 'invalid token');
+            return;
+          }
+
+          const data = await resp.json();
+          localStorage.setItem('sessionToken', data.token);
+
+          window.location.href = '/dashboard';
+        } catch (err) {
+          console.error(err);
+          document.getElementById('status').innerText = 'Network error contacting backend.';
+        }
+      })();
+    </script>
+  </body>
+</html>
