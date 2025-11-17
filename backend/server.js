@@ -208,21 +208,20 @@ try {
  */
 app.post('/internal/tg-sync', async (req, res) => {
   try {
-    // DEBUG: log headers once (temporary - remove after debugging)
+    // DEBUG: log headers (temporary)
     console.log('/internal/tg-sync invoked. headers:', {
       'x-bot-secret': req.headers['x-bot-secret'],
       authorization: req.headers['authorization'],
     });
 
-    // Also log what backend thinks the secret is (stringified to reveal invisibles)
+    // log what backend currently reads from env (stringified to reveal invisibles)
     console.log('backend env BOT_INTERNAL_SECRET (raw):', JSON.stringify(process.env.BOT_INTERNAL_SECRET));
 
-    // accept either x-bot-secret or Authorization: Bearer <secret>
+    // parse header (Authorization: Bearer <secret>) or x-bot-secret
     const authHeader = req.headers['authorization'] || '';
     const bearerMatch = typeof authHeader === 'string' ? authHeader.match(/^Bearer\s+(.+)$/i) : null;
     const headerSecretRaw = req.headers['x-bot-secret'] || (bearerMatch ? bearerMatch[1] : null);
 
-    // normalize / trim both values to avoid whitespace/quote issues
     const headerSecret = headerSecretRaw ? String(headerSecretRaw).trim() : '';
     const expectedSecret = process.env.BOT_INTERNAL_SECRET ? String(process.env.BOT_INTERNAL_SECRET).trim() : '';
 
@@ -237,7 +236,7 @@ app.post('/internal/tg-sync', async (req, res) => {
     const { tgUser } = req.body;
     if (!tgUser) return res.status(400).json({ error: 'missing tgUser' });
 
-    // (rest of existing user creation / token logic follows unchanged)
+    // existing user creation/token logic continues unchanged...
     let user = await User.findOne({ telegramId: tgUser.id });
     if (!user) {
       const publicId = 'USER' + Date.now();
@@ -254,13 +253,13 @@ app.post('/internal/tg-sync', async (req, res) => {
     }
 
     const oneTimeToken = jwt.sign({ sub: user.userId, t: 'one_time' }, process.env.JWT_SECRET, { expiresIn: '5m' });
-
     return res.json({ oneTimeToken, isNew: ((Date.now() - new Date(user.createdAt).getTime()) < 5000), userId: user.userId });
   } catch (err) {
     console.error('internal/tg-sync error', err);
     return res.status(500).json({ error: 'server_error' });
   }
 });
+
 
 
 
