@@ -393,9 +393,7 @@ router.post("/deposits/:id/approve", adminAuth, async (req, res) => {
       }, { new: true, session });
 
       // 2) credit totalEarned (same as user finalize)
-      if (amt > 0) {
-        await User.updateOne({ userId: user.userId }, { $inc: { totalEarned: amt } }, { session });
-      }
+     
 
       // 3) pay referrals (best-effort) — do outside session if the function writes independently;
       //    but we'll call it here and catch errors to avoid aborting transaction on referral failures.
