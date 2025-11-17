@@ -139,6 +139,11 @@ async function getLogsFromEtherscan(fromBlock, toBlock) {
 /**
  * Tries provider single-block -> provider small-range -> Etherscan single-block -> Etherscan range
  */
+/* ---------------- fetchLogsForBlockOrRange (BscScan-first, then providers) ---------------- */
+/**
+ * Tries Etherscan/BscScan single-block -> Etherscan range -> provider single-block -> provider small-range
+ * This reduces expensive provider.getLogs calls on noisy token contracts (like USDT).
+ */
 async function fetchLogsForBlockOrRange(blockNum) {
   if (!TOKEN_CONTRACT) return [];
 
@@ -146,10 +151,32 @@ async function fetchLogsForBlockOrRange(blockNum) {
   const depositHex = DEPOSIT_ADDR.replace(/^0x/i, "").toLowerCase();
   const toTopic = "0x" + depositHex.padStart(64, "0");
 
-  const singleFilter = { address: TOKEN_CONTRACT, fromBlock: blockNum, toBlock: blockNum, topics: [transferTopic, null, toTopic] };
-
-  // 1) provider single-block (fast)
+  // 1) Etherscan/BscScan single-block (fast, indexed)
   try {
+    const esSingle = await getLogsFromEtherscan(blockNum, blockNum);
+    if (Array.isArray(esSingle) && esSingle.length) {
+      console.log(`BscScan fallback returned ${esSingle.length} logs for block ${blockNum} (etherscan-first).`);
+      return esSingle;
+    }
+  } catch (e) {
+    console.warn("BscScan single-block fallback error (etherscan-first):", e?.message || e);
+  }
+
+  // 2) Etherscan/BscScan small-range fallback
+  const fromB = Math.max(0, blockNum - MAX_LOG_BATCH + 1);
+  try {
+    const esRange = await getLogsFromEtherscan(fromB, blockNum);
+    if (Array.isArray(esRange) && esRange.length) {
+      console.log(`BscScan fallback returned ${esRange.length} logs for blocks ${fromB}-${blockNum} (etherscan-range).`);
+      return esRange;
+    }
+  } catch (e2) {
+    console.warn("BscScan range fallback error (etherscan-first):", e2?.message || e2);
+  }
+
+  // 3) Provider single-block (only if etherscan had no logs or failed)
+  try {
+    const singleFilter = { address: TOKEN_CONTRACT, fromBlock: blockNum, toBlock: blockNum, topics: [transferTopic, null, toTopic] };
     const logs = await tryWithRotation(async (provider) => {
       return await throttledGetLogs(provider, singleFilter);
     }, { maxTries: RPC_LIST.length });
@@ -158,10 +185,9 @@ async function fetchLogsForBlockOrRange(blockNum) {
     console.warn(`single-block provider getLogs failed for ${blockNum}: ${err?.message || err}.`);
   }
 
-  // 2) provider small-range fallback
-  const fromB = Math.max(0, blockNum - MAX_LOG_BATCH + 1);
-  const rangeFilter = { address: TOKEN_CONTRACT, fromBlock: fromB, toBlock: blockNum, topics: [transferTopic, null, toTopic] };
+  // 4) Provider small-range fallback
   try {
+    const rangeFilter = { address: TOKEN_CONTRACT, fromBlock: fromB, toBlock: blockNum, topics: [transferTopic, null, toTopic] };
     const logs2 = await tryWithRotation(async (provider) => {
       return await getLogsWithRetries(provider, rangeFilter, 6);
     }, { maxTries: RPC_LIST.length });
@@ -170,31 +196,10 @@ async function fetchLogsForBlockOrRange(blockNum) {
     console.warn(`provider range fallback failed for blocks ${fromB}-${blockNum}: ${err2?.message || err2}`);
   }
 
-  // 3) Etherscan/BscScan single-block fallback
-  try {
-    const esSingle = await getLogsFromEtherscan(blockNum, blockNum);
-    if (Array.isArray(esSingle) && esSingle.length) {
-      console.log(`BscScan fallback returned ${esSingle.length} logs for block ${blockNum}`);
-      return esSingle;
-    }
-  } catch (e) {
-    console.warn("BscScan single-block fallback error:", e?.message || e);
-  }
-
-  // 4) Etherscan/BscScan range fallback
-  try {
-    const esRange = await getLogsFromEtherscan(fromB, blockNum);
-    if (Array.isArray(esRange) && esRange.length) {
-      console.log(`BscScan fallback returned ${esRange.length} logs for blocks ${fromB}-${blockNum}`);
-      return esRange;
-    }
-  } catch (e2) {
-    console.warn("BscScan range fallback error:", e2?.message || e2);
-  }
-
-  // nothing found or all failed
+  // nothing found
   return [];
 }
+
 
 /* ---------------- Mongo connect + token init + lastBlock ---------------- */
 async function connectMongo() {
