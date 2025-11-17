@@ -5,6 +5,10 @@
       "destination": "https://eliteworld-production.up.railway.app/api/:path*"
     },
     {
+      "source": "/tg",
+      "destination": "/tg.html"
+    },
+    {
       "source": "/:path*",
       "has": [
         { "type": "header", "key": "accept", "value": "text/html" }
