@@ -698,9 +698,7 @@ router.post("/deposits/manual", adminAuth, async (req, res) => {
 
         if (!depCheck.credited) {
           const amtNum = Number(depCheck.amount || 0);
-          if (amtNum > 0) {
-            await User.updateOne({ userId: depCheck.userId }, { $inc: { totalEarned: amtNum } }, { session });
-          }
+            
           depCheck.status = "confirmed";
           depCheck.processedAt = new Date();
           depCheck.credited = true;
