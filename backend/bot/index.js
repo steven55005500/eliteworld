@@ -1,139 +1,189 @@
+// bot/index.js
 require("dotenv").config();
 const TelegramBot = require("node-telegram-bot-api");
 const mongoose = require("mongoose");
 const TgLink = require("../models/TgLink");
 const TgAuthCode = require("../models/TgAuthCode");
+const User = require("../models/User");
 const { OpenAI } = require("openai");
 const Bottleneck = require("bottleneck");
 const axios = require("axios");
 
-// ---- ENV VARIABLES ----
+// ---- ENV ----
 const TELEGRAM_TOKEN = process.env.TELEGRAM_TOKEN;
 const OPENAI_KEY = process.env.OPENAI_API_KEY;
-const BOT_BASE_URL = process.env.BOT_BASE_URL || "http://localhost:5000";
+const BOT_BASE_URL = (process.env.BOT_BASE_URL || "http://localhost:3000").replace(/\/$/, "");
+const FRONTEND_URL = (process.env.FRONTEND_URL || BOT_BASE_URL).replace(/\/$/, "");
 const MAX_CONTEXT = Number(process.env.MAX_CONTEXT || 6);
+const BOT_INTERNAL_SECRET = process.env.BOT_INTERNAL_SECRET;
 
-// ---- VALIDATE ENV ----
-if (!TELEGRAM_TOKEN || !OPENAI_KEY || !process.env.MONGO_URI) {
-  console.error("Missing TELEGRAM_TOKEN / OPENAI_API_KEY / MONGO_URI");
+if (!TELEGRAM_TOKEN || !OPENAI_KEY || !process.env.MONGO_URI || !BOT_INTERNAL_SECRET) {
+  console.error("Missing TELEGRAM_TOKEN / OPENAI_API_KEY / MONGO_URI / BOT_INTERNAL_SECRET");
   process.exit(1);
 }
 
-// ---- CONNECT MONGO (FIXED — no keepAlive option) ----
+// ---- MONGO ----
 mongoose.connect(process.env.MONGO_URI)
   .then(() => console.log("Mongo connected for bot"))
-  .catch(e => {
-    console.error("Mongo connect failed", e);
-    process.exit(1);
-  });
+  .catch(e => { console.error("Mongo connect failed", e); process.exit(1); });
 
-// ---- INITIALIZE TELEGRAM BOT ----
+// ---- BOT ----
 const bot = new TelegramBot(TELEGRAM_TOKEN, { polling: true });
 
-// ---- OPENAI (NEW API FORMAT) ----
-const openai = new OpenAI({
-  apiKey: OPENAI_KEY
-});
+// ---- OPENAI ----
+const openai = new OpenAI({ apiKey: OPENAI_KEY });
 console.log("OpenAI client initialized");
 
-// ---- MEMORY FOR CHAT CONTEXT ----
+// ---- context memory ---
 const chatContext = new Map();
 function addContext(chatId, role, content) {
   if (!chatContext.has(chatId)) chatContext.set(chatId, []);
   const arr = chatContext.get(chatId);
   arr.push({ role, content });
-
   while (arr.length > MAX_CONTEXT * 2) arr.shift();
-
   chatContext.set(chatId, arr);
 }
 
-// ---- RATE LIMIT (PREVENT OPENAI SPAM) ----
+// ---- rate limiter ---
 const limiter = new Bottleneck({ maxConcurrent: 1, minTime: 800 });
 
-// ---- CHECK IF USER IS LINKED ----
+// ---- helper: get linked userId ---
 async function getLinkedUserId(chatId) {
   const link = await TgLink.findOne({ chatId });
   return link ? link.userId : null;
 }
 
-// ---- COMMAND: /start ----
-bot.onText(/\/start/, (msg) => {
-  bot.sendMessage(
-    msg.chat.id,
-    "👋 Welcome!\n\nTo connect your Telegram with your EliteWorld account:\n1. Go to your account on the website\n2. Open **Profile → Connect Telegram**\n3. Generate a code\n4. Send it here like:\n\n`/auth ABCD-1234`"
-  );
+// ---- helper: request one-time token from server ----
+async function requestOneTimeToken(tgUser) {
+  try {
+    const resp = await axios.post(
+      `${BOT_BASE_URL}/internal/tg-sync`,
+      { tgUser },
+      {
+        headers: { 'x-bot-secret': BOT_INTERNAL_SECRET, 'content-type': 'application/json' },
+        timeout: 6000
+      }
+    );
+    if (resp?.data?.oneTimeToken) return resp.data.oneTimeToken;
+    return null;
+  } catch (err) {
+    console.error("requestOneTimeToken error:", (err?.response && err.response.data) || err?.message || err);
+    return null;
+  }
+}
+
+// ---- /start with WebApp button that includes one-time token ----
+bot.onText(/\/start/, async (msg) => {
+  const chatId = msg.chat.id;
+  const tgUser = msg.from;
+
+  // Basic welcome text
+  const text = `👋 Welcome!\n\nTo connect your Telegram with your EliteWorld account:\n1. Go to your account on the website\n2. Open *Profile → Connect Telegram*\n3. Generate a code\n4. Send it here like:\n\n\`/auth ABCD-1234\`\n\nYou can also open the mini-app below to continue.`;
+
+  // Try to obtain a one-time token from backend so the webapp can auto-login
+  const oneTimeToken = await requestOneTimeToken(tgUser);
+
+  // Build URL: prefer token param if available
+  const webAppBase = `${FRONTEND_URL}/tg`;
+  const webAppUrl = oneTimeToken ? `${webAppBase}?token=${encodeURIComponent(oneTimeToken)}&source=telegram` : `${webAppBase}?source=telegram`;
+
+  const replyOptions = {
+    parse_mode: "Markdown",
+    reply_markup: {
+      inline_keyboard: [
+        [{ text: "Open EliteWorld (in Telegram)", web_app: { url: webAppUrl } }],
+        [{ text: "Open on website", url: webAppUrl }]
+      ]
+    }
+  };
+
+  try {
+    await bot.sendMessage(chatId, text, replyOptions);
+    console.log(`/start handled for chatId=${chatId} user=${tgUser.username || tgUser.id} tokenPresent=${!!oneTimeToken}`);
+  } catch (err) {
+    console.error("sendMessage /start error:", err);
+    try { await bot.sendMessage(chatId, "Welcome! Use /auth CODE to link your account."); } catch(e){/* ignore */ }
+  }
 });
 
-// ---- COMMAND: /auth CODE ----
+// ---- /auth CODE handler (atomic findOneAndUpdate) ---
 bot.onText(/^\/auth\s+([A-Za-z0-9\-]+)$/i, async (msg, match) => {
   const chatId = msg.chat.id;
   const code = match[1].toUpperCase();
 
   try {
-    // Check DB
-    const auth = await TgAuthCode.findOne({
-      code,
-      used: false,
-      expiresAt: { $gt: new Date() }
-    });
+    // Atomic: find unused code and mark used
+    const now = new Date();
+    const auth = await TgAuthCode.findOneAndUpdate(
+      { code: code, used: false, expiresAt: { $gt: now } },
+      { $set: { used: true, usedAt: now } },
+      { returnDocument: 'after' }
+    );
 
     if (auth) {
-      await TgLink.deleteOne({ userId: auth.userId });
-      await TgLink.deleteOne({ chatId });
+      // remove existing TgLink for this userId or this chatId
+      await TgLink.deleteMany({ $or: [{ userId: auth.userId }, { chatId }] });
+      await TgLink.create({ userId: auth.userId, chatId, createdAt: new Date() });
 
-      await TgLink.create({ userId: auth.userId, chatId });
-
-      auth.used = true;
-      await auth.save();
-
+      console.log(`/auth success: linked userId=${auth.userId} chatId=${chatId}`);
       return bot.sendMessage(chatId, "✅ Telegram linked to your EliteWorld account!");
     }
 
-    // Fallback: Use API verify
-    const resp = await axios.post(
-      `${BOT_BASE_URL}/api/telegram/verify-code`,
-      { code, chatId },
-      { timeout: 5000 }
-    );
+    // fallback to website API verify (server-level verify)
+    try {
+      const resp = await axios.post(
+        `${BOT_BASE_URL}/api/telegram/verify-code`,
+        { code, chatId },
+        { timeout: 7000 }
+      );
 
-    if (resp.data.success) {
-      return bot.sendMessage(chatId, "✅ Authenticated via website API!");
-    } else {
-      return bot.sendMessage(chatId, resp.data.message || "❌ Invalid or expired code.");
+      if (resp?.data?.success) {
+        console.log(`/auth fallback success for code=${code} chatId=${chatId}`);
+        return bot.sendMessage(chatId, "✅ Authenticated via website API!");
+      } else {
+        const msgText = resp?.data?.message || "❌ Invalid or expired code.";
+        console.warn(`/auth fallback failed for code=${code}: ${msgText}`);
+        return bot.sendMessage(chatId, msgText);
+      }
+    } catch (e) {
+      console.error("Auth fallback request error:", (e?.response && e.response.data) || e?.message || e);
+      return bot.sendMessage(chatId, "❌ Error verifying code with website. Contact admin.");
     }
   } catch (err) {
-    console.error("Auth error:", err?.response?.data || err.message);
-    bot.sendMessage(chatId, "❌ Error verifying code. Contact admin.");
+    console.error("Auth error:", (err?.response && err.response.data) || err?.message || err);
+    try { bot.sendMessage(chatId, "❌ Error verifying code. Contact admin."); } catch(e){/* ignore */ }
   }
 });
 
-// ---- MAIN MESSAGE HANDLER ----
+// ---- main message handler (AI) ---
 bot.on("message", async (msg) => {
-  const chatId = msg.chat.id;
-  const text = msg.text || "";
-
-  if (!text || text.startsWith("/start") || text.startsWith("/auth")) return;
-
-  const userId = await getLinkedUserId(chatId);
-  if (!userId) {
-    return bot.sendMessage(
-      chatId,
-      "❌ You are not linked.\nUse `/auth YOURCODE` after generating code from your website profile."
-    );
-  }
-
   try {
+    const chatId = msg.chat.id;
+    const text = (msg.text || "").trim();
+
+    // ignore non-text messages
+    if (!text) return;
+    // ignore commands handled elsewhere
+    if (text.startsWith("/start") || text.startsWith("/auth")) return;
+
+    const userId = await getLinkedUserId(chatId);
+    if (!userId) {
+      return bot.sendMessage(
+        chatId,
+        "❌ You are not linked.\nUse `/auth YOURCODE` after generating code from your website profile.",
+        { parse_mode: "Markdown" }
+      );
+    }
+
+    // record user message into local context
     addContext(chatId, "user", text);
 
-    bot.sendChatAction(chatId, "typing");
+    // show typing
+    try { await bot.sendChatAction(chatId, "typing"); } catch(e){}
 
     let history = chatContext.get(chatId) || [];
     if (!history.some(m => m.role === "system")) {
-      history.unshift({
-        role: "system",
-        content: "You are a helpful assistant of EliteWorld."
-      });
+      history.unshift({ role: "system", content: "You are a helpful assistant of EliteWorld." });
     }
 
     const response = await limiter.schedule(() =>
@@ -144,18 +194,24 @@ bot.on("message", async (msg) => {
       })
     );
 
-    const reply = response.choices?.[0]?.message?.content?.trim();
+    const reply = response?.choices?.[0]?.message?.content?.trim();
     if (!reply) return bot.sendMessage(chatId, "⚠ AI returned no response.");
 
     addContext(chatId, "assistant", reply);
 
-    // Split long replies
+    // send reply in Telegram-safe chunks
     for (let i = 0; i < reply.length; i += 3500) {
-      await bot.sendMessage(chatId, reply.slice(i, i + 3500));
+      const chunk = reply.slice(i, i + 3500);
+      await bot.sendMessage(chatId, chunk);
     }
 
   } catch (err) {
-    console.error("Bot error:", err?.response?.data || err.message);
-    bot.sendMessage(chatId, "❌ Error contacting AI. Try later.");
+    console.error("Bot message handler error:", (err?.response && err.response.data) || err?.message || err);
+    try { bot.sendMessage(msg.chat.id, "❌ Error contacting AI. Try later."); } catch(e){}
   }
 });
+
+// graceful handlers
+process.on("uncaughtException", (err) => { console.error("uncaughtException:", err); process.exit(1); });
+process.on("unhandledRejection", (reason) => { console.error("unhandledRejection:", reason); });
+process.on("SIGINT", () => { console.log("Shutting down..."); bot.stopPolling(); mongoose.disconnect().then(()=>process.exit(0)); });

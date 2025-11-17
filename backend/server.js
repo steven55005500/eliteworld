@@ -7,6 +7,12 @@ const cors = require("cors");
 const helmet = require("helmet");
 const rateLimit = require("express-rate-limit");
 const cookieParser = require("cookie-parser");
+const jwt = require("jsonwebtoken"); // <-- added
+
+// Models used by telegram endpoints
+const TgLink = require("./models/TgLink");
+const TgAuthCode = require("./models/TgAuthCode");
+const User = require("./models/User");
 
 const app = express();
 
@@ -187,6 +193,110 @@ try {
 } catch {
   app.get("/api/admin/ping", (req, res) => res.json({ ok: true }));
 }
+
+/* -------------------- Telegram integration endpoints -------------------- */
+/**
+ * NOTE:
+ * - These routes are intentionally placed inside server.js for quick integration.
+ * - They depend on TgLink, TgAuthCode, User models (imported above).
+ * - Ensure process.env.BOT_INTERNAL_SECRET and process.env.JWT_SECRET are set.
+ */
+
+/**
+ * INTERNAL: bot calls this to sync/create a user and get one-time token.
+ * Protected by header x-bot-secret (set to BOT_INTERNAL_SECRET in .env)
+ */
+app.post('/internal/tg-sync', async (req, res) => {
+  try {
+    const secret = req.headers['x-bot-secret'];
+    if (secret !== process.env.BOT_INTERNAL_SECRET) {
+      console.warn('/internal/tg-sync: forbidden (bad secret)');
+      return res.status(403).json({ error: 'forbidden' });
+    }
+
+    const { tgUser } = req.body;
+    if (!tgUser) return res.status(400).json({ error: 'missing tgUser' });
+
+    // find existing user by telegramId (if your User schema stores it)
+    let user = await User.findOne({ telegramId: tgUser.id });
+    if (!user) {
+      // create a minimal user record with a string userId (public id)
+      const publicId = 'USER' + Date.now();
+      user = await User.create({
+        telegramId: tgUser.id,
+        name: `${tgUser.first_name || ''} ${tgUser.last_name || ''}`.trim(),
+        userId: publicId,
+        // password/referralId placeholders; adjust to your real flow
+        password: 'bot-created',
+        referralId: `REF-${publicId}`
+      });
+      console.log('/internal/tg-sync: created user', user.userId);
+    } else {
+      console.log('/internal/tg-sync: found user', user.userId || user._id);
+    }
+
+    // one-time token using user.userId (string)
+    const oneTimeToken = jwt.sign({ sub: user.userId, t: 'one_time' }, process.env.JWT_SECRET, { expiresIn: '5m' });
+
+    return res.json({ oneTimeToken, isNew: ((Date.now() - new Date(user.createdAt).getTime()) < 5000), userId: user.userId });
+  } catch (err) {
+    console.error('internal/tg-sync error', err);
+    return res.status(500).json({ error: 'server_error' });
+  }
+});
+
+/**
+ * Consume one-time token and return session token for frontend
+ */
+app.post('/auth/consume-token', async (req, res) => {
+  try {
+    const { token } = req.body;
+    if (!token) return res.status(400).json({ error: 'missing token' });
+
+    const payload = jwt.verify(token, process.env.JWT_SECRET);
+    if (payload.t !== 'one_time') throw new Error('invalid token type');
+
+    const user = await User.findOne({ userId: payload.sub });
+    if (!user) return res.status(404).json({ error: 'user not found' });
+
+    // issue session token (adjust claims as needed)
+    const sessionToken = jwt.sign({ sub: user.userId }, process.env.JWT_SECRET, { expiresIn: '7d' });
+    return res.json({ token: sessionToken, user: { id: user.userId, name: user.name, telegramId: user.telegramId } });
+  } catch (err) {
+    console.error('/auth/consume-token error', err?.message || err);
+    return res.status(401).json({ error: 'invalid or expired token' });
+  }
+});
+
+/**
+ * Fallback: verify code endpoint (bot may call this)
+ * Marks the code used atomically and creates TgLink.
+ */
+app.post('/api/telegram/verify-code', async (req, res) => {
+  try {
+    const { code, chatId } = req.body;
+    if (!code) return res.json({ success: false, message: 'missing code' });
+
+    const now = new Date();
+    const auth = await TgAuthCode.findOneAndUpdate(
+      { code: code, used: false, expiresAt: { $gt: now } },
+      { $set: { used: true, usedAt: now } },
+      { returnDocument: 'after' }
+    );
+
+    if (!auth) return res.json({ success: false, message: 'invalid or expired code' });
+
+    // create/update link atomically: remove old ones and create new
+    await TgLink.deleteMany({ $or: [{ userId: auth.userId }, { chatId }] });
+    await TgLink.create({ userId: auth.userId, chatId, createdAt: new Date() });
+
+    console.log('/api/telegram/verify-code: linked', auth.userId, '->', chatId);
+    return res.json({ success: true });
+  } catch (err) {
+    console.error('/api/telegram/verify-code error', err);
+    return res.status(500).json({ success: false, message: 'server error' });
+  }
+});
 
 /* -------------------- Errors -------------------- */
 app.use((err, req, res, next) => {
