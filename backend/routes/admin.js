@@ -406,22 +406,31 @@ try {
 
       // 4) bump tradePower + create new lot (use same makeNewLotForDeposit util)
       //    load user doc inside the session to update atomically
+           // load user doc inside the session to update atomically
       const userDoc = await User.findOne({ userId: user.userId }).session(session);
       if (!userDoc) throw new Error("User vanished while approving deposit");
 
+      // APPLY any pending ROI credits first (this mutates userDoc.totalEarned and lot fields)
+      try {
+        await settleUserLots(userDoc, { session, dryRun: false, skipSave: true });
+        // persist changes (settleUserLots with skipSave=true won't save; we handle saving below)
+      } catch (settleErrInner) {
+        console.error("settleUserLots failed during admin approve (apply):", settleErrInner);
+        // proceed — do not abort whole flow; admin can retry if needed
+      }
+
+      // Now bump tradePower + persist
       userDoc.tradePower = Math.round((Number(userDoc.tradePower || 0) + amt) * 1e4) / 1e4;
-      // persist tradePower change
       await userDoc.save({ session });
 
       // create lot for deposit (this util may mutate userDoc.roiLots in-memory)
       try {
         makeNewLotForDeposit(userDoc, amt, { baseTP: preTP });
-        // If makeNewLotForDeposit changed userDoc, save it again to persist the new lot structure
         await userDoc.save({ session });
       } catch (lotErr) {
         console.error("makeNewLotForDeposit failed during admin approve:", lotErr);
-        // proceed — admin can fix lot creation later if required
       }
+
 
       await session.commitTransaction();
       session.endSession();

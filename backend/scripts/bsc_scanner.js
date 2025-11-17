@@ -338,8 +338,9 @@ async function finalizePending(pending, txHash) {
     const preTP = Number(user.tradePower || 0);
     const priorDeposits = await Deposit.countDocuments({ userId: user.userId });
     const preSettle = await settleUserLots(user);
-
-    // create deposit with on-chain / credited metadata so admin UI won't show it as manual/pending
+    // create deposit with on-chain metadata (mark as confirmed for admin UI).
+    // IMPORTANT: do NOT treat the deposit amount itself as "earned" (totalEarned).
+    // totalEarned must only increase via settleUserLots (ROI credits) or referral payouts to uplines.
     const created = await Deposit.create({
       userId: user.userId,
       ref: p.ref,
@@ -348,22 +349,38 @@ async function finalizePending(pending, txHash) {
       method: p.method || "onchain",
       txHash: txHash || p.txHash || null,
       status: "confirmed",
-      credited: true,
-      creditedAt: new Date(),
+      // keep credited=false here; we'll apply app-side crediting via consistent flow (settle/referrals/admin)
+      credited: false,
+      creditedAt: null,
       processedAt: new Date(),
       adminConfirmedBy: "scanner",
       adminConfirmedAt: new Date(),
     });
 
-    // increment user's app balance (totalEarned) and run referral + lots + tradePower
-    user.totalEarned = Number((user.totalEarned || 0)) + Number(num || 0);
-    await payReferralOnDeposit(user, num, { priorDeposits }).catch(e => {
+    // 1) First, apply any pending ROI credits for the user (this will update user.totalEarned via settleUserLots).
+    //    settleUserLots mutates user and saves it. We already have 'user' loaded above.
+    try {
+      await settleUserLots(user).catch(e => {
+        console.error("settleUserLots failed during scanner finalize:", e);
+      });
+    } catch (e) {
+      console.error("Unexpected settleUserLots error (scanner finalize):", e);
+    }
+
+    // 2) Pay referral incomes to uplines (these legitimately increase other users' totalEarned).
+    try {
+      await payReferralOnDeposit(user, num, { priorDeposits });
+    } catch (e) {
       console.error("payReferralOnDeposit failed (scanner):", e);
-    });
-    // update tradePower and create lot
+    }
+
+    // 3) Bump tradePower and create a new ROI lot for this deposit.
     user.tradePower = Math.round((preTP + num) * 1e4) / 1e4;
     makeNewLotForDeposit(user, num, { baseTP: preTP });
+
+    // 4) Persist user changes (tradePower, new lot, plus any settleUserLots updates)
     await user.save();
+
 
     // remove pending after successful finalize
     await Pending.deleteOne({ _id: p._id });

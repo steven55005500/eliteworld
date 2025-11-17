@@ -289,20 +289,23 @@ const preSettle = await settleUserLots(user, { dryRun: true });
 
     // 5) No existing deposit -> create and credit immediately (non-transactional hotfix)
    // बेहतर: scanner / on-chain deposits के लिये onchain + confirmed + credited
-const created = await Deposit.create({
-  userId: user.userId,
-  ref: pending.ref,
-  amount: Math.round((num || 0) * 1e4) / 1e4,
-  network: pending.network,
-  method: pending.method || "onchain",      // <<< set method to onchain if available
-  txHash: pending.txHash || null,
-  status: "confirmed",                       // <<< mark confirmed so admin won't show pending
-  credited: true,                            // <<< mark credited
-  creditedAt: new Date(),
-  processedAt: new Date(),
-  adminConfirmedBy: "scanner",
-  adminConfirmedAt: new Date(),
-});
+    // Create deposit record for this finalized pending — mark confirmed for admin/scanner UI,
+    // but DO NOT mark credited=true here to avoid double-crediting from multiple flows.
+    const created = await Deposit.create({
+      userId: user.userId,
+      ref: pending.ref,
+      amount: Math.round((num || 0) * 1e4) / 1e4,
+      network: pending.network,
+      method: pending.method || "onchain",
+      txHash: pending.txHash || null,
+      status: "confirmed",
+      credited: false,            // keep false: actual crediting should be via scanner/admin consistent path
+      creditedAt: null,
+      processedAt: new Date(),
+      adminConfirmedBy: "scanner",
+      adminConfirmedAt: new Date(),
+    });
+
 
 
     // credit user's totalEarned
