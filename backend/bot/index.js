@@ -1,4 +1,3 @@
-// bot/index.js
 require("dotenv").config();
 const TelegramBot = require("node-telegram-bot-api");
 const mongoose = require("mongoose");
@@ -9,11 +8,9 @@ const { OpenAI } = require("openai");
 const Bottleneck = require("bottleneck");
 const axios = require("axios");
 
-// ---- ENV ----
-// IMPORTANT: BOT_BACKEND_URL should point to your backend (where /internal/tg-sync lives).
+// ENV
 const TELEGRAM_TOKEN = process.env.TELEGRAM_TOKEN;
 const OPENAI_KEY = process.env.OPENAI_API_KEY;
-// prefer explicit BACKEND url; fallback to localhost:5000 (backend) instead of frontend port 3000
 const BOT_BASE_URL = (process.env.BOT_BACKEND_URL || process.env.BOT_BASE_URL || "http://localhost:5000").replace(/\/$/, "");
 const FRONTEND_URL = (process.env.FRONTEND_URL || process.env.BOT_FRONTEND_URL || "http://localhost:3000").replace(/\/$/, "");
 const MAX_CONTEXT = Number(process.env.MAX_CONTEXT || 6);
@@ -24,19 +21,19 @@ if (!TELEGRAM_TOKEN || !OPENAI_KEY || !process.env.MONGO_URI || !BOT_INTERNAL_SE
   process.exit(1);
 }
 
-// ---- MONGO ----
+// Mongo
 mongoose.connect(process.env.MONGO_URI)
   .then(() => console.log("Mongo connected for bot"))
   .catch(e => { console.error("Mongo connect failed", e); process.exit(1); });
 
-// ---- BOT (safe init: do NOT immediately enable polling) ----
+// Bot (start polling false for safe startup)
 const bot = new TelegramBot(TELEGRAM_TOKEN, { polling: false });
 
-// ---- OPENAI ----
+// OpenAI
 const openai = new OpenAI({ apiKey: OPENAI_KEY });
 console.log("OpenAI client initialized");
 
-// ---- context memory ---
+// context memory
 const chatContext = new Map();
 function addContext(chatId, role, content) {
   if (!chatContext.has(chatId)) chatContext.set(chatId, []);
@@ -46,37 +43,32 @@ function addContext(chatId, role, content) {
   chatContext.set(chatId, arr);
 }
 
-// ---- rate limiter ---
+// rate limiter
 const limiter = new Bottleneck({ maxConcurrent: 1, minTime: 800 });
 
-// ---- helper: get linked userId ---
+// helpers
 async function getLinkedUserId(chatId) {
   const link = await TgLink.findOne({ chatId: String(chatId) });
   return link ? link.userId : null;
 }
 
-// ---- helper: request one-time token from server ----
 async function requestOneTimeToken(tgUser) {
   const url = `${BOT_BASE_URL}/internal/tg-sync`;
   const payload = { tgUser };
   const headers = {
     Authorization: `Bearer ${BOT_INTERNAL_SECRET}`,
     "Content-Type": "application/json",
-    // include alternate header too — server accepts either
     "x-bot-secret": BOT_INTERNAL_SECRET
   };
 
-  // Try once, if network error retry one time
   for (let attempt = 1; attempt <= 2; attempt++) {
     try {
       const resp = await axios.post(url, payload, { headers, timeout: 6000 });
       if (resp?.data?.oneTimeToken) return resp.data.oneTimeToken;
-      console.warn("requestOneTimeToken: no token in response (attempt " + attempt + ")", { status: resp?.status, data: resp?.data });
       return null;
     } catch (err) {
       const serverBody = err?.response?.data;
       console.error(`requestOneTimeToken error (attempt ${attempt}):`, serverBody || err?.message || err);
-      // if client/network error and first attempt, continue to retry once
       if (attempt === 1 && (!err.response || err.code === "ECONNABORTED" || err.code === "ENOTFOUND")) {
         await new Promise(r => setTimeout(r, 400));
         continue;
@@ -87,7 +79,7 @@ async function requestOneTimeToken(tgUser) {
   return null;
 }
 
-// ---- start polling safely (delete webhook first)----
+// start polling safely (delete webhook first)
 (async () => {
   try {
     try {
@@ -105,26 +97,17 @@ async function requestOneTimeToken(tgUser) {
   }
 })();
 
-// ---- listen for polling errors and handle 409 conflict gracefully ----
+// polling error handler (409 detection)
 bot.on("polling_error", async (err) => {
   try {
     console.error("polling_error:", (err?.response && err.response.data) || err?.message || err);
-
-    // Detect Telegram 409 conflict caused by another getUpdates client
     const is409 = err && (
       (err.code === 'ETELEGRAM' && String(err.message || "").includes('409')) ||
       (err?.response && (err.response.status === 409 || err.response.statusCode === 409))
     );
-
     if (is409) {
       console.error("Detected ETELEGRAM 409 Conflict — another getUpdates client is active for this token.");
-      try {
-        await bot.stopPolling();
-        console.log("Stopped polling due to 409 conflict.");
-      } catch (stopErr) {
-        console.warn("Error stopping polling after 409:", stopErr?.message || stopErr);
-      }
-      // fail fast: exit so supervisor can restart (or operator can fix duplicate)
+      try { await bot.stopPolling(); console.log("Stopped polling due to 409 conflict."); } catch (stopErr) { console.warn("Error stopping polling after 409:", stopErr?.message || stopErr); }
       setTimeout(() => process.exit(1), 300);
     }
   } catch (handlerErr) {
@@ -133,23 +116,34 @@ bot.on("polling_error", async (err) => {
   }
 });
 
-// ---- /start with WebApp button that includes one-time token ----
+// utility: main menu keyboard
+function mainMenuKeyboard(oneTimeToken) {
+  const webAppBase = `${FRONTEND_URL}/tg`;
+  const webAppUrl = oneTimeToken ? `${webAppBase}?token=${encodeURIComponent(oneTimeToken)}&source=telegram` : `${webAppBase}?source=telegram`;
+  return {
+    reply_markup: {
+      resize_keyboard: false,
+      inline_keyboard: [
+        [{ text: "🌟 Earn", callback_data: "menu_earn" }, { text: "📝 Tasks", callback_data: "menu_tasks" }],
+        [{ text: "🤝 Refer", callback_data: "menu_refer" }, { text: "👤 Profile", web_app: { url: webAppUrl } }],
+        [{ text: "❓ Help", callback_data: "menu_help" }]
+      ]
+    },
+    parse_mode: "Markdown"
+  };
+}
+
+// /start handler with prettier welcome + web_app button
 bot.onText(/\/start/, async (msg) => {
   try {
     const chatId = msg.chat.id;
     const tgUser = msg.from;
 
-    const text = `👋 Welcome!\n\nTo connect your Telegram with your EliteWorld account:\n1. Go to your account on the website\n2. Open *Profile → Connect Telegram*\n3. Generate a code\n4. Send it here like:\n\n\`/auth ABCD-1234\`\n\nYou can also open the mini-app below to continue.`;
-
     const oneTimeToken = await requestOneTimeToken(tgUser);
-
     const webAppBase = `${FRONTEND_URL}/tg`;
-    const webAppUrl = oneTimeToken
-      ? `${webAppBase}?token=${encodeURIComponent(oneTimeToken)}&source=telegram`
-      : `${webAppBase}?source=telegram`;
+    const webAppUrl = oneTimeToken ? `${webAppBase}?token=${encodeURIComponent(oneTimeToken)}&source=telegram` : `${webAppBase}?source=telegram`;
 
-    console.log("WEBAPP URL ->", webAppUrl);
-
+    const text = `👋 *Welcome to EliteWorld Bot!*\n\nUse the buttons below to open the mini-app or try quick actions.\n\nYou can also link your account via \`/auth CODE\`.`;
     const replyOptions = {
       parse_mode: "Markdown",
       reply_markup: {
@@ -161,14 +155,16 @@ bot.onText(/\/start/, async (msg) => {
     };
 
     await bot.sendMessage(chatId, text, replyOptions);
-    console.log(`/start handled for chatId=${chatId} user=${tgUser.username || tgUser.id} tokenPresent=${!!oneTimeToken}`);
+    // also send a persistent menu (inline) after a small delay
+    setTimeout(() => bot.sendMessage(chatId, "Main menu:", mainMenuKeyboard(oneTimeToken)), 350);
+    console.log(`/start handled for chatId=${chatId} tokenPresent=${!!oneTimeToken}`);
   } catch (err) {
     console.error("Error in /start handler:", err?.message || err);
     try { await bot.sendMessage(msg.chat.id, "❌ Something went wrong. Try again later."); } catch(e){/* ignore */ }
   }
 });
 
-// ---- /auth CODE handler (atomic findOneAndUpdate) ---
+// /auth handler (unchanged logic but trimmed)
 bot.onText(/^\/auth\s+([A-Za-z0-9\-]+)$/i, async (msg, match) => {
   const chatId = msg.chat.id;
   const code = match[1].toUpperCase();
@@ -184,12 +180,11 @@ bot.onText(/^\/auth\s+([A-Za-z0-9\-]+)$/i, async (msg, match) => {
     if (auth) {
       await TgLink.deleteMany({ $or: [{ userId: auth.userId }, { chatId: String(chatId) }] });
       await TgLink.create({ userId: auth.userId, chatId: String(chatId), createdAt: new Date() });
-
       console.log(`/auth success: linked userId=${auth.userId} chatId=${chatId}`);
       return bot.sendMessage(chatId, "✅ Telegram linked to your EliteWorld account!");
     }
 
-    // fallback to website API verify
+    // fallback API
     try {
       const resp = await axios.post(
         `${BOT_BASE_URL}/api/telegram/verify-code`,
@@ -215,15 +210,114 @@ bot.onText(/^\/auth\s+([A-Za-z0-9\-]+)$/i, async (msg, match) => {
   }
 });
 
-// ---- main message handler (AI) ---
+// callback_query handler for inline menu actions
+bot.on("callback_query", async (q) => {
+  try {
+    const chatId = q.message.chat.id;
+    const data = q.data;
+
+    // simple handlers — adapt to your flows
+    if (data === "menu_earn") {
+      // open web app or show quick info
+      const oneTimeToken = await requestOneTimeToken(q.from);
+      const webApp = `${FRONTEND_URL}/tg?token=${encodeURIComponent(oneTimeToken || "")}&source=telegram`;
+      await bot.answerCallbackQuery(q.id, { text: "Opening Earn section..." });
+      // prefer sending web_app button so user can open inside Telegram
+      return bot.sendMessage(chatId, "Open Earn in the mini-app:", {
+        reply_markup: {
+          inline_keyboard: [[{ text: "Open Earn", web_app: { url: webApp } }]]
+        }
+      });
+    }
+
+    if (data === "menu_tasks") {
+      await bot.answerCallbackQuery(q.id, { text: "Fetching tasks..." });
+      // Option A: quick tasks summary via API
+      try {
+        const userId = await getLinkedUserId(chatId);
+        if (!userId) {
+          return bot.sendMessage(chatId, "❌ You are not linked. Use `/auth CODE` from your website profile.");
+        }
+        const resp = await axios.get(`${BOT_BASE_URL}/api/telegram/tasks?userId=${userId}`, { timeout: 7000 });
+        const tasks = resp?.data?.tasks || [];
+        if (!tasks.length) return bot.sendMessage(chatId, "No tasks available right now. Open the app for more.");
+        let text = `📋 *Available Tasks (${tasks.length})*\n\n`;
+        tasks.slice(0, 5).forEach((t, i) => {
+          text += `*${i+1}.* ${t.title} — _${t.reward}_\n`;
+        });
+        text += `\nOpen the mini-app for full details.`;
+        return bot.sendMessage(chatId, text, { parse_mode: "Markdown" });
+      } catch (e) {
+        console.warn("tasks fetch failed:", e?.message || e);
+        return bot.sendMessage(chatId, "Could not fetch tasks — open the mini-app.");
+      }
+    }
+
+    if (data === "menu_refer") {
+      await bot.answerCallbackQuery(q.id, { text: "Referral info..." });
+      const userId = await getLinkedUserId(chatId);
+      if (!userId) return bot.sendMessage(chatId, "❌ Link your account first with `/auth CODE`.");
+
+      // produce a simple referral text
+      const referLink = `${FRONTEND_URL}/signup?ref=${encodeURIComponent(String(userId))}`;
+      return bot.sendMessage(chatId, `🤝 *Your referral link:*\n${referLink}\n\nShare it to earn rewards.`, { parse_mode: "Markdown" });
+    }
+
+    if (data === "menu_help") {
+      await bot.answerCallbackQuery(q.id, { text: "Help opened" });
+      return bot.sendMessage(chatId, "Need help? Open the mini-app or contact support via the website.");
+    }
+
+    // unknown
+    await bot.answerCallbackQuery(q.id, { text: "Unknown action." });
+  } catch (err) {
+    console.error("callback_query handler error:", err?.message || err);
+    try { await bot.answerCallbackQuery(q.id, { text: "Error handling action." }); } catch(e) {}
+  }
+});
+
+// handle web_app_data (when web app sends data back to bot)
 bot.on("message", async (msg) => {
   try {
     const chatId = msg.chat.id;
-    const text = (msg.text || "").trim();
 
-    if (!text) return;
+    // if message contains web_app_data (sent when webapp uses Telegram.WebApp.sendData)
+    if (msg.web_app_data && msg.web_app_data.data) {
+      // Expect JSON string — your webapp should send something like: { action: 'claim_reward', id: '...' }
+      let payload = null;
+      try { payload = JSON.parse(msg.web_app_data.data); } catch(e){ payload = { raw: msg.web_app_data.data }; }
+      console.log("Received web_app_data from chat", chatId, payload);
+
+      // Example: claim reward
+      if (payload && payload.action === "claim_reward") {
+        // forward to backend to claim
+        try {
+          const userId = await getLinkedUserId(chatId);
+          if (!userId) return bot.sendMessage(chatId, "❌ You are not linked. Please link your account first.");
+          const resp = await axios.post(`${BOT_BASE_URL}/api/telegram/claim`, { userId, rewardId: payload.id }, { timeout: 7000 });
+          if (resp?.data?.success) {
+            return bot.sendMessage(chatId, `✅ Reward claimed: ${resp.data?.message || "Success"}`);
+          } else {
+            return bot.sendMessage(chatId, `❌ Could not claim reward: ${resp?.data?.message || "Try again"}`);
+          }
+        } catch (e) {
+          console.error("claim reward error:", e?.message || e);
+          return bot.sendMessage(chatId, "❌ Error claiming reward. Try again later.");
+        }
+      }
+
+      // default ack
+      return bot.sendMessage(chatId, "✅ Data received. Thanks!");
+    }
+
+    // ignore other non-text messages here
+    if (!msg.text) return;
+
+    const text = (msg.text || "").trim();
+    // ignore commands already handled above
     if (text.startsWith("/start") || text.startsWith("/auth")) return;
 
+    // simple user-linked check for general chat: if not linked, guide to link
     const userId = await getLinkedUserId(chatId);
     if (!userId) {
       return bot.sendMessage(
@@ -233,6 +327,7 @@ bot.on("message", async (msg) => {
       );
     }
 
+    // handle small AI assistant chat flow (same as before)
     addContext(chatId, "user", text);
     try { await bot.sendChatAction(chatId, "typing"); } catch(e){}
 
@@ -264,8 +359,8 @@ bot.on("message", async (msg) => {
     try { bot.sendMessage(msg.chat.id, "❌ Error contacting AI. Try later."); } catch(e){}
   }
 });
-//dekha hai
-// graceful handlers (unchanged)...
+
+// graceful shutdown handlers
 process.on("uncaughtException", async (err) => {
   console.error("uncaughtException:", err);
   try { await bot.stopPolling(); } catch (e) {}
