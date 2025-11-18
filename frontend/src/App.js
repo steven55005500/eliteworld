@@ -15,6 +15,7 @@ import TradingStatusPage from "./user/pages/TradingStatusPage";
 import TradePowerPage from "./user/pages/TradePowerPage";
 import ConnectTelegram from "./user/pages/ConnectTelegram";
 import FriendsPage from "./user/pages/FriendsPage"; // <-- added
+import Introduction from "./user/pages/Introduction"; // add
 
 /* ------------ Admin pages ------------ */
 import AdminLayout from "./admin//components/AdminLayout";         // <-- layout with Sidebar + topbar + Outlet
@@ -75,6 +76,7 @@ export default function App() {
 
           {/* Friends (referrals) */}
           <Route path="/friends" element={<RequireAuth><FriendsWrapper /></RequireAuth>} />
+<Route path="/introduction" element={<RequireAuth><Introduction /></RequireAuth>} />
 
           {/* Admin login (public to admins) */}
           <Route path="/admin/login" element={<AdminLogin />} />
