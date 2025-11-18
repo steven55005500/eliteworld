@@ -116,12 +116,13 @@ const DashboardCard = () => {
           </button>
 
           {/* Refer & Earn */}
-          <button
-            onClick={() => (window.location.href = "/referral")}
-            className="bg-purple-100 text-purple-700 px-5 py-2 rounded-xl font-semibold hover:bg-purple-200 transition"
-          >
-            Refer & Earn
-          </button>
+        <button
+  onClick={() => (window.location.href = "/friends")}
+  className="bg-purple-100 text-purple-700 px-5 py-2 rounded-xl font-semibold hover:bg-purple-200 transition"
+>
+  Refer & Earn
+</button>
+
         </div>
       </div>
 
