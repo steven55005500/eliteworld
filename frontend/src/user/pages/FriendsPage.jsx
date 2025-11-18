@@ -4,7 +4,8 @@ import axios from "axios";
 
 function useReferralLink(user) {
   const code = user?.referralId || user?.userId || user?.id || "";
-  const botUsername = "AiEarnTp_bot"; // change to your bot username
+  const botUsername = "eliteworldtradebot"; // <-- YOUR BOT username (without @)
+  // Telegram start deep link (keeps AiEarn style but points to your bot)
   return `https://t.me/${botUsername}?start=${encodeURIComponent(code)}`;
 }
 
@@ -69,20 +70,16 @@ export default function FriendsPage({ user }) {
     try {
       const resp = await axios.post("/api/referrals/claim", { userId });
       if (resp.data?.success) {
-        // optimistic update: zero out earnings shown
         setStats(prev => prev ? { ...prev, totalEarned: 0, claimableAmount: 0 } : prev);
         alert(`Claim successful! Paid: $${(resp.data.paid || 0).toFixed(2)}`);
       } else {
         alert(resp.data?.message || "Claim failed");
       }
-      // refresh after short delay to reflect any backend processing
       setTimeout(async () => {
         try {
           const r = await axios.get(`/api/referrals/aggregate/${encodeURIComponent(userId)}`);
           setStats(r.data);
-        } catch (e) {
-          // ignore refresh error
-        }
+        } catch (e) {}
       }, 600);
     } catch (e) {
       console.error("claim error", e);
@@ -125,7 +122,6 @@ export default function FriendsPage({ user }) {
           </div>
         </div>
 
-        {/* referral bonus card */}
         <div className="mb-6 p-4 rounded-lg bg-white/10 flex items-center justify-between">
           <div>
             <div className="text-sm">Referral Bonus</div>
@@ -153,7 +149,6 @@ export default function FriendsPage({ user }) {
 
         {error && <div className="mb-4 text-sm text-red-200">{error}</div>}
 
-        {/* table */}
         <div className="bg-white/8 rounded-lg overflow-hidden">
           <div className="grid grid-cols-4 gap-2 px-4 py-3 text-xs bg-white/6 font-semibold">
             <div>Sub-Level</div>
@@ -176,7 +171,7 @@ export default function FriendsPage({ user }) {
           )}
         </div>
 
-        <div className="mt-6 text-center text-xs opacity-80">@AiEarnTp_bot</div>
+        <div className="mt-6 text-center text-xs opacity-80">@eliteworldtradebot</div>
       </div>
 
       <BottomNav active="friends" />
