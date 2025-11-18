@@ -187,6 +187,8 @@ safeMount("/api/market", "./routes/market");
 safeMount("/api/roi", "./routes/roi");
 safeMount("/api/income", "./routes/income");
 safeMount("/api/telegram", "./routes/telegramAuth");
+safeMount("/api/referrals", "./routes/referrals");
+safeMount("/api/referrals", "./routes/referralAggregate");
 
 try {
   app.use("/api/admin", require("./routes/admin"));

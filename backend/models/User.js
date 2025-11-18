@@ -1,5 +1,6 @@
 // models/User.js
 const mongoose = require("mongoose");
+const crypto = require("crypto");
 
 // 🔹 Subdocument Schema for each ROI Lot (1 lot = 1 deposit's 20-day ROI cycle)
 const RoiLotSchema = new mongoose.Schema(
@@ -37,6 +38,16 @@ const RoiLotSchema = new mongoose.Schema(
   { _id: true }
 );
 
+// ---- Referral level subdocument (for UI aggregates) ----
+const ReferralLevelSchema = new mongoose.Schema(
+  {
+    userCount: { type: Number, default: 0 },
+    purchaseAmount: { type: Number, default: 0 }, // store in TP (or USD) depending on choice
+    reward: { type: Number, default: 0 }, // in USD (or chosen currency)
+  },
+  { _id: false }
+);
+
 // 🔹 Main User Schema
 const UserSchema = new mongoose.Schema(
   {
@@ -48,8 +59,8 @@ const UserSchema = new mongoose.Schema(
 
     // 🆔 Unique IDs
     userId: { type: String, unique: true, required: true },
-    sponsorId: { type: String, default: null }, // direct sponsor
-    referralId: { type: String, unique: true, required: true }, // user’s public referral code
+    sponsorId: { type: String, default: null }, // direct sponsor (stores sponsor's userId)
+    referralId: { type: String, unique: true, required: true }, // user’s public referral code (you already had this)
 
     // 💰 Account fields
     tradePower: { type: Number, default: 0 }, // active capital
@@ -65,11 +76,56 @@ const UserSchema = new mongoose.Schema(
 
     // 🧾 New Per-Deposit ROI Lots (array of RoiLotSchema)
     roiLots: { type: [RoiLotSchema], default: [] },
+
+    // ---- NEW Referral fields ----
+    // referralTreePath: array of ancestor userIds (immediate sponsor first)
+    referralTreePath: { type: [String], default: [] },
+
+    // mark whether this user already did a qualifying first purchase
+    isFirstPurchaseDone: { type: Boolean, default: false },
+
+    // totals used by referral UI & claiming
+    referralTotals: {
+      totalEarned: { type: Number, default: 0 }, // already paid out
+      pending: { type: Number, default: 0 }, // pending (if any)
+      claimableAmount: { type: Number, default: 0 }, // currently claimable
+    },
+
+    // aggregated statistics per level (10 levels)
+    referralLevels: {
+      type: [ReferralLevelSchema],
+      default: () => Array.from({ length: 10 }).map(() => ({ userCount: 0, purchaseAmount: 0, reward: 0 })),
+    },
+
+    createdAt: { type: Date, default: Date.now },
+    updatedAt: { type: Date, default: Date.now },
   },
   { timestamps: true }
 );
 
- 
+// Ensure referralLevels length, ensure referralId exists
+UserSchema.pre("save", function (next) {
+  this.updatedAt = Date.now();
 
-// Export Model
+  // generate referralId if missing (keeping your existing scheme: generate short hex)
+  if (!this.referralId) {
+    this.referralId = crypto.randomBytes(4).toString("hex");
+  }
+
+  // ensure referralLevels is length 10
+  if (!this.referralLevels || this.referralLevels.length < 10) {
+    const existing = this.referralLevels || [];
+    this.referralLevels = Array.from({ length: 10 }).map((_, i) => {
+      return existing[i] || { userCount: 0, purchaseAmount: 0, reward: 0 };
+    });
+  }
+
+  // ensure referralTotals exists
+  if (!this.referralTotals) {
+    this.referralTotals = { totalEarned: 0, pending: 0, claimableAmount: 0 };
+  }
+
+  next();
+});
+
 module.exports = mongoose.model("User", UserSchema);
