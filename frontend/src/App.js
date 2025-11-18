@@ -62,7 +62,7 @@ export default function App() {
 
           {/* Auth / public */}
           <Route path="/login" element={<Login />} />
-          <Route path="/register" element={<PublicOnly><Register /></PublicOnly>} />
+<Route path="/register" element={<Register />} />
 
           {/* Protected user routes */}
           <Route path="/dashboard" element={<RequireAuth><Dashboard /></RequireAuth>} />
