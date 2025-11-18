@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import BottomNav from "./BottomNav";
+import BottomNav from "../components/BottomNav";
 import axios from "axios";
 
 function useReferralLink(user) {

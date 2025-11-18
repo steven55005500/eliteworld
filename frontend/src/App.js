@@ -14,7 +14,7 @@ import WithdrawalHistory from "./user/pages/IncomeHistory.jsx";
 import TradingStatusPage from "./user/pages/TradingStatusPage";
 import TradePowerPage from "./user/pages/TradePowerPage";
 import ConnectTelegram from "./user/pages/ConnectTelegram";
-
+import FriendsPage from "./user/pages/FriendsPage"; // <-- added
 
 /* ------------ Admin pages ------------ */
 import AdminLayout from "./admin//components/AdminLayout";         // <-- layout with Sidebar + topbar + Outlet
@@ -45,6 +45,12 @@ function PublicOnly({ children }) {
   return user ? <Navigate to="/dashboard" replace /> : children;
 }
 
+// Wrapper to pass authenticated user into FriendsPage
+function FriendsWrapper() {
+  const { user } = useAuth();
+  return <FriendsPage user={user} />;
+}
+
 export default function App() {
   return (
     <AuthProvider>
@@ -65,7 +71,10 @@ export default function App() {
           <Route path="/dashboard/trading" element={<RequireAuth><TradingStatusPage /></RequireAuth>} />
           <Route path="/dashboard/power" element={<RequireAuth><TradePowerPage /></RequireAuth>} />
           <Route path="/income-history" element={<RequireAuth><WithdrawalHistory /></RequireAuth>} />
-<Route path="/connect-telegram" element={<ConnectTelegram />} />
+          <Route path="/connect-telegram" element={<ConnectTelegram />} />
+
+          {/* Friends (referrals) */}
+          <Route path="/friends" element={<RequireAuth><FriendsWrapper /></RequireAuth>} />
 
           {/* Admin login (public to admins) */}
           <Route path="/admin/login" element={<AdminLogin />} />
