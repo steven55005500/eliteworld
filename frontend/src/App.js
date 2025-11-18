@@ -14,23 +14,24 @@ import WithdrawalHistory from "./user/pages/IncomeHistory.jsx";
 import TradingStatusPage from "./user/pages/TradingStatusPage";
 import TradePowerPage from "./user/pages/TradePowerPage";
 import ConnectTelegram from "./user/pages/ConnectTelegram";
-import FriendsPage from "./user/pages/FriendsPage"; // <-- added
-import Introduction from "./user/pages/Introduction"; // add
+import FriendsPage from "./user/pages/FriendsPage";
+import Introduction from "./user/pages/Introduction";
 
 /* ------------ Admin pages ------------ */
-import AdminLayout from "./admin//components/AdminLayout";         // <-- layout with Sidebar + topbar + Outlet
+import AdminLayout from "./admin//components/AdminLayout"; // layout with Sidebar + topbar + Outlet
 import AdminPanel from "./admin/pages/AdminPanel.jsx";
 import AdminUsers from "./admin/pages/AdminUsers.jsx";
 import AdminROI from "./admin/pages/AdminROI.jsx";
 import AdminSettings from "./admin/pages/AdminSettings.jsx";
 import AdminLogin from "./admin/pages/AdminLogin.jsx";
 import AdminWithdrawals from "./admin/pages/AdminWithdrawals";
-import AdminDeposits from "./admin/pages/Deposits.jsx"; // deposits list page
+import AdminDeposits from "./admin/pages/Deposits.jsx";
 import AdminManualDeposit from "./admin/pages/ManualDeposit.jsx";
 
 /* ---------- Guards ---------- */
 function RequireAuth({ children }) {
-  const { user } = useAuth();
+  const { user, loading } = useAuth();
+  if (loading) return <div style={{ padding: 24 }}>Loading...</div>;
   return user ? children : <Navigate to="/login" replace />;
 }
 
@@ -42,7 +43,8 @@ function RequireAdmin({ children }) {
 
 // Public-only for user register (prevents showing register if already logged-in)
 function PublicOnly({ children }) {
-  const { user } = useAuth();
+  const { user, loading } = useAuth();
+  if (loading) return <div style={{ padding: 24 }}>Loading...</div>;
   return user ? <Navigate to="/dashboard" replace /> : children;
 }
 
@@ -62,7 +64,7 @@ export default function App() {
 
           {/* Auth / public */}
           <Route path="/login" element={<Login />} />
-<Route path="/register" element={<Register />} />
+          <Route path="/register" element={<PublicOnly><Register /></PublicOnly>} />
 
           {/* Protected user routes */}
           <Route path="/dashboard" element={<RequireAuth><Dashboard /></RequireAuth>} />
@@ -72,11 +74,13 @@ export default function App() {
           <Route path="/dashboard/trading" element={<RequireAuth><TradingStatusPage /></RequireAuth>} />
           <Route path="/dashboard/power" element={<RequireAuth><TradePowerPage /></RequireAuth>} />
           <Route path="/income-history" element={<RequireAuth><WithdrawalHistory /></RequireAuth>} />
-          <Route path="/connect-telegram" element={<ConnectTelegram />} />
+          <Route path="/connect-telegram" element={<RequireAuth><ConnectTelegram /></RequireAuth>} />
 
           {/* Friends (referrals) */}
           <Route path="/friends" element={<RequireAuth><FriendsWrapper /></RequireAuth>} />
-<Route path="/introduction" element={<RequireAuth><Introduction /></RequireAuth>} />
+
+          {/* Introduction page */}
+          <Route path="/introduction" element={<RequireAuth><Introduction /></RequireAuth>} />
 
           {/* Admin login (public to admins) */}
           <Route path="/admin/login" element={<AdminLogin />} />
