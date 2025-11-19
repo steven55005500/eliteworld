@@ -295,6 +295,64 @@ router.get("/deposits/verify-tx", adminAuth, async (req, res) => {
   }
 });
 
+
+
+/* ------------------ GET /api/admin/deposits/summary (robust) ------------------ */
+router.get("/deposits/summary", adminAuth, async (_req, res) => {
+  try {
+    if (!Deposit) {
+      console.warn("deposits/summary: Deposit model not found");
+      return res.json({ total: 0, count: 0 });
+    }
+
+    const pipeline = [
+      { $project: { amount: { $toDouble: { $ifNull: ["$amount", 0] } } } },
+      { $group: { _id: null, total: { $sum: "$amount" }, count: { $sum: 1 } } },
+    ];
+
+    const [sum] = await Deposit.aggregate(pipeline).allowDiskUse(true);
+
+    const total =
+      typeof sum?.total === "number" ? sum.total : Number(sum?.total || 0);
+    const count = Number(sum?.count || 0);
+
+    return res.json({ total, count });
+  } catch (e) {
+    console.error(
+      "admin/deposits/summary error:",
+      e && e.stack ? e.stack : e
+    );
+    res.status(500).json({
+      message: "Deposit summary error",
+      detail: String(e.message || e),
+    });
+  }
+});
+
+/* ------------------ GET single deposit (safe) ------------------ */
+router.get("/deposits/:id", adminAuth, async (req, res) => {
+  try {
+    const id = String(req.params.id || "").trim();
+
+    if (!Types.ObjectId.isValid(id)) {
+      return res.status(400).json({ message: "Invalid deposit id" });
+    }
+
+    if (!Deposit)
+      return res.status(500).json({ message: "Deposit model missing" });
+    const doc = await Deposit.findById(id).lean();
+    if (!doc) return res.status(404).json({ message: "Not found" });
+    res.json(doc);
+  } catch (e) {
+    console.error(
+      "admin/deposits get error:",
+      e && e.stack ? e.stack : e
+    );
+    res.status(500).json({ message: "Failed to fetch deposit" });
+  }
+});
+
+
 /* ------------------ GET single deposit (safe) ------------------ */
 router.get("/deposits/:id", adminAuth, async (req, res) => {
   try {
@@ -753,29 +811,7 @@ router.post("/deposits/manual", adminAuth, async (req, res) => {
 
 
 /* ------------------ GET /api/admin/deposits/summary (robust) ------------------ */
-router.get("/deposits/summary", adminAuth, async (_req, res) => {
-  try {
-    if (!Deposit) {
-      console.warn("deposits/summary: Deposit model not found");
-      return res.json({ total: 0, count: 0 });
-    }
-
-    const pipeline = [
-      { $project: { amount: { $toDouble: { $ifNull: ["$amount", 0] } } } },
-      { $group: { _id: null, total: { $sum: "$amount" }, count: { $sum: 1 } } },
-    ];
-
-    const [sum] = await Deposit.aggregate(pipeline).allowDiskUse(true);
-
-    const total = typeof sum?.total === "number" ? sum.total : Number(sum?.total || 0);
-    const count = Number(sum?.count || 0);
-
-    return res.json({ total, count });
-  } catch (e) {
-    console.error("admin/deposits/summary error:", e && e.stack ? e.stack : e);
-    res.status(500).json({ message: "Deposit summary error", detail: String(e.message || e) });
-  }
-});
+ 
 
 /* ------------------ GET /api/admin/roi/summary ------------------ */
 router.get("/roi/summary", adminAuth, async (_req, res) => {
