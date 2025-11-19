@@ -38,19 +38,22 @@ async function getLinkedUserId(chatId) {
   return link ? link.userId : null;
 }
 
-async function requestOneTimeToken(tgUser) {
+// 🔥 UPDATED: support referralCode
+async function requestOneTimeToken(tgUser, referralCode) {
   const url = `${BOT_BASE_URL}/internal/tg-sync`;
   const headers = {
     "Content-Type": "application/json",
     "x-bot-secret": BOT_INTERNAL_SECRET, // MUST match backend
     Authorization: `Bearer ${BOT_INTERNAL_SECRET}`, // optional duplicate
   };
+
+  const body = { tgUser };
+  if (referralCode) {
+    body.referralCode = referralCode;
+  }
+
   try {
-    const resp = await axios.post(
-      url,
-      { tgUser },
-      { headers, timeout: 7000 }
-    );
+    const resp = await axios.post(url, body, { headers, timeout: 7000 });
     return resp?.data?.oneTimeToken || null;
   } catch (err) {
     console.error(
@@ -153,13 +156,32 @@ function mainMenuKeyboard(oneTimeToken) {
   };
 }
 
-// /start handler with prettier welcome + web_app button
-bot.onText(/\/start/, async (msg) => {
+// 🔥 UPDATED: /start handler with referral param support
+// Handles: /start , /start REF-XXXX , /start ref=REF-XXXX
+bot.onText(/\/start(?:\s+(.+))?/, async (msg, match) => {
   try {
     const chatId = msg.chat.id;
     const tgUser = msg.from;
 
-    const oneTimeToken = await requestOneTimeToken(tgUser);
+    let rawParam = (match && match[1]) ? match[1].trim() : "";
+    let referralCode = null;
+
+    if (rawParam) {
+      // /start REF-XXXX  OR  /start ref=REF-XXXX
+      if (/^ref=/i.test(rawParam)) {
+        referralCode = rawParam.split("=", 2)[1] || "";
+      } else {
+        referralCode = rawParam;
+      }
+      referralCode = referralCode.trim();
+    }
+
+    console.log(
+      `/start received for chatId=${chatId}, referralCode=${referralCode || "(none)"}`
+    );
+
+    const oneTimeToken = await requestOneTimeToken(tgUser, referralCode);
+
     const webAppBase = `${FRONTEND_URL}/tg`;
     const webAppUrl = oneTimeToken
       ? `${webAppBase}?token=${encodeURIComponent(
