@@ -323,12 +323,11 @@ app.post('/internal/tg-sync', async (req, res) => {
  * - Creates refresh token (REFRESH_SECRET) + cookie "refresh_token"
  * - Creates access token (JWT_SECRET) and returns as "token" in JSON
  */
+// Consume one-time token and set HttpOnly session cookie + return access token
 app.post("/auth/consume-token", async (req, res) => {
   try {
     const { token } = req.body;
-    if (!token) {
-      return res.status(400).json({ error: "missing token" });
-    }
+    if (!token) return res.status(400).json({ error: "missing token" });
 
     if (!process.env.JWT_SECRET || !process.env.REFRESH_SECRET) {
       console.error("/auth/consume-token: JWT_SECRET or REFRESH_SECRET missing in env");
@@ -347,26 +346,43 @@ app.post("/auth/consume-token", async (req, res) => {
       return res.status(400).json({ error: "invalid_token_type" });
     }
 
-    // payload.sub me userId dala tha /internal/tg-sync me
     const user = await User.findOne({ userId: payload.sub });
-    if (!user) {
-      return res.status(404).json({ error: "user_not_found" });
-    }
+    if (!user) return res.status(404).json({ error: "user_not_found" });
 
-    // 1) REFRESH token (cookie ke liye) — /api/auth/refresh isi ko verify karega
-    const refreshToken = signRefresh(user);
-    setRefreshCookie(res, refreshToken);
+    // 🔹 SAME FORMAT as routes/auth.js (login + refresh)
+    const accessToken = jwt.sign(
+      { userId: user.userId, id: user._id },
+      process.env.JWT_SECRET,
+      { expiresIn: "15m" }
+    );
 
-    // 2) ACCESS token (fallback ke liye) — frontend Authorization header me use kar sakta hai
-    const accessToken = signAccess(user);
+    const refreshToken = jwt.sign(
+      { userId: user.userId },
+      process.env.REFRESH_SECRET,
+      { expiresIn: "7d" }
+    );
 
-    console.log("/auth/consume-token: issued tokens for", user.userId);
+    const isProd = process.env.NODE_ENV === "production";
+    res.cookie("refresh_token", refreshToken, {
+      httpOnly: true,
+      secure: isProd,
+      sameSite: isProd ? "none" : "lax",
+      path: "/",
+      maxAge: 7 * 24 * 60 * 60 * 1000,
+    });
+
+    console.log(
+      "[consume-token] issued tokens for",
+      user.userId,
+      "cookie refresh_token set, accessToken len:",
+      accessToken.length
+    );
 
     return res.json({
       success: true,
-      token: accessToken, // ⚠️ important: tg.html isko sessionToken ki tarah store karega
+      token: accessToken, // 🔹 frontend ke liye
       user: {
-        id: user.userId,
+        userId: user.userId,
         name: user.name,
         tgId: user.tgId || null,
       },
@@ -376,6 +392,7 @@ app.post("/auth/consume-token", async (req, res) => {
     return res.status(500).json({ error: "server_error" });
   }
 });
+
 
 
 
