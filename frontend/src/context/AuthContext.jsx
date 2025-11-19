@@ -1,20 +1,24 @@
 // src/context/AuthContext.jsx
 import React, { createContext, useContext, useEffect, useState, useCallback } from "react";
 import axios from "axios";
+import api from "../api/userAxios"; // use your configured axios instance (baseURL + withCredentials)
 
 const AuthContext = createContext();
 export { AuthContext };
 
-// Ensure axios sends cookies by default
+// Ensure axios sends cookies by default for ad-hoc axios usage
 axios.defaults.withCredentials = true;
 axios.defaults.headers.common["Content-Type"] = "application/json";
+api.defaults.withCredentials = true;
 
-/** Set Authorization header when using token fallback */
+// Set Authorization header when using token fallback on both axios and api
 export function setAuthToken(token) {
   if (token) {
     axios.defaults.headers.common["Authorization"] = `Bearer ${token}`;
+    api.defaults.headers.common["Authorization"] = `Bearer ${token}`;
   } else {
     delete axios.defaults.headers.common["Authorization"];
+    delete api.defaults.headers.common["Authorization"];
   }
 }
 
@@ -31,7 +35,8 @@ export const AuthProvider = ({ children }) => {
 
   const fetchMeWithCookie = useCallback(async () => {
     try {
-      const resp = await axios.get("/api/auth/me");
+      // api has baseURL set to your backend and withCredentials:true
+      const resp = await api.get("/auth/me");
       if (resp?.status === 200 && resp?.data?.user) return { ok: true, user: resp.data.user };
       return { ok: false };
     } catch (e) {
@@ -42,7 +47,7 @@ export const AuthProvider = ({ children }) => {
   const fetchMeWithToken = useCallback(async (token) => {
     try {
       setAuthToken(token);
-      const resp = await axios.get("/api/auth/me");
+      const resp = await api.get("/auth/me");
       if (resp?.status === 200 && resp?.data?.user) return { ok: true, user: resp.data.user };
       return { ok: false };
     } catch (e) {
@@ -139,7 +144,8 @@ export const AuthProvider = ({ children }) => {
 
   const logout = useCallback(async () => {
     try {
-      await axios.post("/api/auth/logout", {}, { withCredentials: true });
+      // use api so cookie is cleared on backend domain
+      await api.post("/auth/logout", {}, { withCredentials: true });
     } catch (e) {
       // ignore
     }
