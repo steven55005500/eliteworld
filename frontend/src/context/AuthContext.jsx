@@ -1,11 +1,24 @@
-// src/context/AuthContext.js
-import { createContext, useContext, useEffect, useState } from "react";
+// src/context/AuthContext.jsx
+import React, { createContext, useContext, useEffect, useState, useCallback } from "react";
 import axios from "axios";
 
-export const AuthContext = createContext();
+const AuthContext = createContext();
+export { AuthContext };
+
+// Ensure axios sends cookies by default
+axios.defaults.withCredentials = true;
+axios.defaults.headers.common["Content-Type"] = "application/json";
+
+/** Set Authorization header when using token fallback */
+export function setAuthToken(token) {
+  if (token) {
+    axios.defaults.headers.common["Authorization"] = `Bearer ${token}`;
+  } else {
+    delete axios.defaults.headers.common["Authorization"];
+  }
+}
 
 export const AuthProvider = ({ children }) => {
-  // load whatever was stored, but we treat this as "tentative" until we validate
   const [user, setUser] = useState(() => {
     try {
       return JSON.parse(localStorage.getItem("user")) || null;
@@ -13,100 +26,146 @@ export const AuthProvider = ({ children }) => {
       return null;
     }
   });
-  const [token, setToken] = useState(() => localStorage.getItem("token") || null);
-
-  // important: loading = true while we verify token / fetch profile
   const [loading, setLoading] = useState(true);
+  const [sessionToken, setSessionToken] = useState(() => localStorage.getItem("sessionToken") || null);
+
+  const fetchMeWithCookie = useCallback(async () => {
+    try {
+      const resp = await axios.get("/api/auth/me");
+      if (resp?.status === 200 && resp?.data?.user) return { ok: true, user: resp.data.user };
+      return { ok: false };
+    } catch (e) {
+      return { ok: false, error: e };
+    }
+  }, []);
+
+  const fetchMeWithToken = useCallback(async (token) => {
+    try {
+      setAuthToken(token);
+      const resp = await axios.get("/api/auth/me");
+      if (resp?.status === 200 && resp?.data?.user) return { ok: true, user: resp.data.user };
+      return { ok: false };
+    } catch (e) {
+      return { ok: false, error: e };
+    }
+  }, []);
 
   useEffect(() => {
     let mounted = true;
-    async function init() {
+    (async () => {
       try {
-        const storedToken = localStorage.getItem("token");
-        if (!storedToken) {
-          // no token => not logged in
-          if (mounted) {
-            setUser(null);
-            setToken(null);
-            setLoading(false);
-          }
+        setLoading(true);
+
+        // 1) Try cookie-based auth (preferred)
+        const cookieResult = await fetchMeWithCookie();
+        if (cookieResult.ok) {
+          if (!mounted) return;
+          setUser(cookieResult.user);
+          // clear fallback token if any
+          localStorage.removeItem("sessionToken");
+          setSessionToken(null);
+          setAuthToken(null);
           return;
         }
 
-        // set axios header (optimistic)
-        axios.defaults.headers.common["Authorization"] = `Bearer ${storedToken}`;
-
-        // Try to fetch profile from backend, if available.
-        // If your backend does not have /api/auth/me, this request will fail quietly.
-        try {
-          const resp = await axios.get("/api/auth/me");
-          if (mounted) {
-            if (resp?.data?.user) {
-              setUser(resp.data.user);
-              setToken(storedToken);
-            } else {
-              // server didn't return user — clear token
-              localStorage.removeItem("token");
-              localStorage.removeItem("user");
-              delete axios.defaults.headers.common["Authorization"];
-              setUser(null);
-              setToken(null);
-            }
-          }
-        } catch (err) {
-          // fallback: if /api/auth/me isn't available, keep stored user (if any)
-          // but don't assume it's valid — still allow app to continue.
-          // If you want stricter behaviour, clear token here.
-          if (mounted) {
-            const storedUser = (() => {
-              try { return JSON.parse(localStorage.getItem("user")); } catch { return null; }
-            })();
-            setUser(storedUser || null);
-            setToken(storedToken);
+        // 2) Fallback: try sessionToken from localStorage
+        const stored = localStorage.getItem("sessionToken");
+        if (stored) {
+          const tokenResult = await fetchMeWithToken(stored);
+          if (tokenResult.ok) {
+            if (!mounted) return;
+            setUser(tokenResult.user);
+            setSessionToken(stored);
+            localStorage.setItem("user", JSON.stringify(tokenResult.user));
+            localStorage.setItem("sessionToken", stored);
+            return;
+          } else {
+            // invalid fallback token
+            localStorage.removeItem("sessionToken");
+            setSessionToken(null);
+            setAuthToken(null);
           }
         }
+
+        // 3) No valid session
+        if (mounted) setUser(null);
       } catch (e) {
         console.error("Auth init error:", e);
-        if (mounted) {
-          setUser(null);
-          setToken(null);
-        }
+        if (mounted) setUser(null);
       } finally {
         if (mounted) setLoading(false);
       }
-    }
-    init();
-    return () => { mounted = false; };
-  }, []);
+    })();
 
-  const login = (userData, jwt) => {
+    return () => { mounted = false; };
+  }, [fetchMeWithCookie, fetchMeWithToken]);
+
+  const login = useCallback((userData, token) => {
     try {
-      localStorage.setItem("user", JSON.stringify(userData));
-      localStorage.setItem("token", jwt);
-      axios.defaults.headers.common["Authorization"] = `Bearer ${jwt}`;
+      if (userData) localStorage.setItem("user", JSON.stringify(userData));
+      if (token) {
+        localStorage.setItem("sessionToken", token);
+        setSessionToken(token);
+        setAuthToken(token);
+      }
     } catch (e) {
       console.warn("Auth login storage failed", e);
     }
-    setUser(userData);
-    setToken(jwt);
-  };
+    setUser(userData || null);
+  }, []);
 
-  const logout = () => {
+  const loginWithToken = useCallback(async (token) => {
+    if (!token) return false;
+    try {
+      localStorage.setItem("sessionToken", token);
+      setSessionToken(token);
+      setAuthToken(token);
+      const result = await fetchMeWithToken(token);
+      if (result.ok) {
+        setUser(result.user);
+        localStorage.setItem("user", JSON.stringify(result.user));
+        return true;
+      } else {
+        localStorage.removeItem("sessionToken");
+        setSessionToken(null);
+        setAuthToken(null);
+        return false;
+      }
+    } catch (e) {
+      console.error("loginWithToken error", e);
+      return false;
+    }
+  }, [fetchMeWithToken]);
+
+  const logout = useCallback(async () => {
+    try {
+      await axios.post("/api/auth/logout", {}, { withCredentials: true });
+    } catch (e) {
+      // ignore
+    }
     setUser(null);
-    setToken(null);
+    setSessionToken(null);
     try {
       localStorage.removeItem("user");
-      localStorage.removeItem("token");
+      localStorage.removeItem("sessionToken");
     } catch (e) {}
-    delete axios.defaults.headers.common["Authorization"];
-  };
+    setAuthToken(null);
+  }, []);
 
   return (
-    <AuthContext.Provider value={{ user, token, loading, login, logout }}>
+    <AuthContext.Provider value={{
+      user,
+      loading,
+      sessionToken,
+      login,
+      loginWithToken,
+      logout,
+      setAuthToken,
+    }}>
       {children}
     </AuthContext.Provider>
   );
 };
 
-// hook
 export const useAuth = () => useContext(AuthContext);
+export default AuthContext;

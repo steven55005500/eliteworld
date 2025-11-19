@@ -1,7 +1,8 @@
 // src/user/pages/Login.jsx
 import React, { useState } from "react";
 import { useNavigate } from "react-router-dom";
-import api from "../../api/userAxios"; // confirm this path matches your project
+import api from "../../api/userAxios"; // path matches your project
+import { setAuthToken } from "../../context/AuthContext"; // adjust path if needed
 
 const Login = () => {
   const navigate = useNavigate();
@@ -13,17 +14,32 @@ const Login = () => {
   // Try to confirm session when backend uses cookie-only auth
   const confirmSessionThenNavigate = async () => {
     try {
+      // cookie-first (api has withCredentials:true)
       const res = await api.get("/auth/me");
-      console.log("[login] /auth/me response:", res?.status, res?.data);
       if (res?.data?.user) {
         localStorage.setItem("user", JSON.stringify(res.data.user));
         navigate("/dashboard");
-      } else {
-        setErrMsg("Session check failed after login.");
+        return true;
       }
+
+      // fallback: if API didn't accept cookie, try stored sessionToken
+      const fallback = localStorage.getItem("sessionToken");
+      if (fallback) {
+        setAuthToken(fallback);
+        const res2 = await api.get("/auth/me");
+        if (res2?.data?.user) {
+          localStorage.setItem("user", JSON.stringify(res2.data.user));
+          navigate("/dashboard");
+          return true;
+        }
+      }
+
+      setErrMsg("Session check failed after login.");
+      return false;
     } catch (e) {
       console.error("[login] session confirm failed:", e);
       setErrMsg("Could not confirm session after login.");
+      return false;
     }
   };
 
@@ -34,6 +50,7 @@ const Login = () => {
 
     try {
       // clear previous
+      localStorage.removeItem("sessionToken");
       localStorage.removeItem("token");
       localStorage.removeItem("user");
 
@@ -41,11 +58,13 @@ const Login = () => {
       console.log("[login] /auth/login response:", res?.status, res?.data, res?.headers);
 
       const data = res?.data || {};
+      // backend may return token in `accessToken`, `token`, or `access_token`
       const token = data?.accessToken || data?.token || data?.access_token;
 
       if (token) {
-        // token-based flow
-        localStorage.setItem("token", token);
+        // token-based flow (fallback or normal)
+        try { localStorage.setItem("sessionToken", token); } catch(e) {}
+        setAuthToken(token);
         if (data?.user) localStorage.setItem("user", JSON.stringify(data.user));
         navigate("/dashboard");
         return;

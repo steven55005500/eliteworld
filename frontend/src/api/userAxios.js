@@ -1,51 +1,40 @@
-// src/user/api/axios.js
+// src/api/userAxios.js
 import axios from "axios";
 
 /*
-  Behavior (explicit):
-  - If REACT_APP_API_URL is set at build time, use it.
-  - Else: if NODE_ENV === "development" -> use local backend (http://localhost:5000).
-  - Otherwise -> use production Railway URL.
+  Behavior:
+  - If REACT_APP_API_URL provided at build, use it.
+  - If NODE_ENV === "development", use http://localhost:5000
+  - Else use production default.
 */
-
-// Production backend (no trailing /api)
 const PROD_API = "https://eliteworld-production.up.railway.app";
-
-// Env override (may be empty string)
 const rawEnv = (process.env.REACT_APP_API_URL || "").replace(/\/+$/, "");
 
-// Decide base using NODE_ENV to avoid accidental localhost in prod builds
 let API_BASE = "";
-
 if (rawEnv) {
-  // honor explicit override (useful for staging)
   API_BASE = rawEnv;
 } else if (process.env.NODE_ENV === "development") {
-  // safe default for local dev builds
   API_BASE = "http://localhost:5000";
 } else {
-  // production default
   API_BASE = PROD_API;
 }
 
-// Ensure API_BASE contains /api segment exactly once
 API_BASE = API_BASE.replace(/\/+$/, "");
 if (!/\/api(\/|$)/i.test(API_BASE)) {
   API_BASE = `${API_BASE}/api`;
 }
 
-console.log("[axios] API base URL:", API_BASE); // visible in browser console
+console.log("[axios] API base URL:", API_BASE);
 
 /* --- Axios instance --- */
 const api = axios.create({
   baseURL: API_BASE,
-  // NOTE: set withCredentials true only if your backend expects cookies + CORS is configured accordingly
-  withCredentials: true,
+  withCredentials: true, // include cookies by default
 });
 
-// Attach token if present
+// Use sessionToken fallback (in localStorage) for Authorization header
 api.interceptors.request.use((cfg) => {
-  const token = localStorage.getItem("token");
+  const token = localStorage.getItem("sessionToken") || localStorage.getItem("token");
   if (token) {
     cfg.headers = {
       ...(cfg.headers || {}),
@@ -95,11 +84,12 @@ api.interceptors.response.use(
         const baseNoApi = API_BASE.replace(/\/api\/?$/, "");
         const refreshUrl = `${baseNoApi}/api/auth/refresh`;
 
+        // Use axios without baseURL to ensure cookie is sent to correct origin
         const refreshRes = await axios.post(refreshUrl, {}, { withCredentials: true });
         const newToken = refreshRes?.data?.accessToken || refreshRes?.data?.token;
 
         if (newToken) {
-          localStorage.setItem("token", newToken);
+          localStorage.setItem("sessionToken", newToken);
           config.headers = {
             ...(config.headers || {}),
             Authorization: `Bearer ${newToken}`,
@@ -116,6 +106,7 @@ api.interceptors.response.use(
       }
 
       isRefreshing = false;
+      localStorage.removeItem("sessionToken");
       localStorage.removeItem("token");
       window.location.href = "/login";
     }
