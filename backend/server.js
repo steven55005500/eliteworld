@@ -1,4 +1,4 @@
-// server.js (Production-ready with secure CORS + Vercel preview allowance)
+// server.js (updated - safe /internal/tg-sync + consume-token + improved logs)
 require("dotenv").config({ override: true });
 
 const express = require("express");
@@ -7,9 +7,8 @@ const cors = require("cors");
 const helmet = require("helmet");
 const rateLimit = require("express-rate-limit");
 const cookieParser = require("cookie-parser");
-const jwt = require("jsonwebtoken"); // <-- added
+const jwt = require("jsonwebtoken");
 
-// Models used by telegram endpoints
 const TgLink = require("./models/TgLink");
 const TgAuthCode = require("./models/TgAuthCode");
 const User = require("./models/User");
@@ -20,7 +19,7 @@ const app = express();
 const APP_PORT = Number((process.env.PORT || "5000").trim());
 const RAW_URI = (process.env.MONGO_URI || "mongodb://localhost:27017/eliteworld").trim();
 
-// Read CORS origins from env (CORS_ORIGINS comma-separated) or fallback
+// CORS origins from env
 const rawCors = (process.env.CORS_ORIGINS || process.env.CORS_ORIGIN || "https://eliteworld.vercel.app").trim();
 const parsedCorsFromEnv = rawCors.split(",").map(s => s.trim()).filter(Boolean);
 
@@ -41,7 +40,6 @@ try {
 
 /* -------------------- Security & Middleware -------------------- */
 app.set("trust proxy", 1);
-
 app.use(
   helmet({
     crossOriginResourcePolicy: { policy: "cross-origin" },
@@ -49,18 +47,9 @@ app.use(
 );
 
 /* -------------------- CORS -------------------- */
-// Use origins from CORS_ORIGINS env; allow non-browser requests when origin absent
 console.log("CORS origins from env:", parsedCorsFromEnv);
 
-/**
- * Build a normalized set of allowed hostnames from the env entries.
- * Accept Vercel preview hosts that start with "eliteworld" and end with ".vercel.app"
- * Allow localhost / 127.0.0.1
- */
-
 const allowedHostnames = new Set(parsedCorsFromEnv.map(o => {
-  // normalize entries: if user provided a full origin (https://...), extract hostname;
-  // otherwise fallback to raw string with protocol stripped.
   try {
     return new URL(o).hostname;
   } catch {
@@ -71,7 +60,6 @@ const allowedHostnames = new Set(parsedCorsFromEnv.map(o => {
 console.log("Allowed hostnames (normalized):", Array.from(allowedHostnames));
 
 const isVercelPreviewHost = (hostname) => {
-  // conservative: require 'eliteworld' prefix somewhere in the host and .vercel.app suffix
   if (!hostname) return false;
   const lower = hostname.toLowerCase();
   return lower.endsWith(".vercel.app") && lower.includes("eliteworld");
@@ -79,46 +67,38 @@ const isVercelPreviewHost = (hostname) => {
 
 const corsOptions = {
   origin: (origin, cb) => {
-    // server-to-server / CLI (no Origin header) -> allow
     if (!origin) {
       console.log("[CORS] No origin header detected (server/cli) -> allow");
       return cb(null, true);
     }
 
-    // parse origin to get hostname
     let hostname;
     try {
       hostname = new URL(origin).hostname;
     } catch (e) {
       console.warn("[CORS] Malformed origin received:", origin);
-      // Deny but don't pass an error object so the cors middleware responds cleanly
       return cb(null, false);
     }
 
-    // exact hostname match from env
     if (allowedHostnames.has(hostname)) {
       console.log("[CORS] Allowed origin (env):", origin);
       return cb(null, true);
     }
 
-    // allow vercel preview pattern or localhost
     if (isVercelPreviewHost(hostname) || hostname === "localhost" || hostname === "127.0.0.1") {
       console.log("[CORS] Allowed origin (vercel-preview/localhost):", origin);
       return cb(null, true);
     }
 
     console.warn("[CORS] Blocked origin:", origin);
-    // Deny the origin (cb(null, false)) rather than passing an Error, so the middleware
-    // can respond to preflight cleanly and the browser gets the expected behavior.
     return cb(null, false);
   },
   credentials: true,
   methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-  allowedHeaders: ["Content-Type", "Authorization", "X-Requested-With", "Accept"],
+  allowedHeaders: ["Content-Type", "Authorization", "X-Requested-With", "Accept", "x-bot-secret"],
   optionsSuccessStatus: 204,
 };
 
-// debug middleware for preflight appearance in logs
 app.use((req, res, next) => {
   if (req.method === "OPTIONS") {
     console.log(`[CORS DEBUG] Preflight ${req.method} ${req.originalUrl} from origin=${req.headers.origin || "none"}`);
@@ -126,7 +106,6 @@ app.use((req, res, next) => {
   next();
 });
 
-// apply CORS
 app.use(cors(corsOptions));
 
 /* -------------------- Body + Cookies -------------------- */
@@ -197,100 +176,157 @@ try {
 }
 
 /* -------------------- Telegram integration endpoints -------------------- */
-/**
- * NOTE:
- * - These routes are intentionally placed inside server.js for quick integration.
- * - They depend on TgLink, TgAuthCode, User models (imported above).
- * - Ensure process.env.BOT_INTERNAL_SECRET and process.env.JWT_SECRET are set.
- */
 
 /**
  * INTERNAL: bot calls this to sync/create a user and get one-time token.
- * Protected by header x-bot-secret (set to BOT_INTERNAL_SECRET in .env)
+ * Protected by header x-bot-secret or Authorization: Bearer <secret>
+ *
+ * Behavior:
+ * - Validates header secret against BOT_INTERNAL_SECRET
+ * - Upserts a User by tgId (uses User.tgId)
+ * - Upserts a TgLink by chatId linking user._id
+ * - Returns signed oneTimeToken (short expiry) and userId/linked flag
  */
 app.post('/internal/tg-sync', async (req, res) => {
   try {
-    // DEBUG: log headers (temporary)
+    // debug header info
     console.log('/internal/tg-sync invoked. headers:', {
       'x-bot-secret': req.headers['x-bot-secret'],
       authorization: req.headers['authorization'],
     });
 
-    // log what backend currently reads from env (stringified to reveal invisibles)
-    console.log('backend env BOT_INTERNAL_SECRET (raw):', JSON.stringify(process.env.BOT_INTERNAL_SECRET));
-
-    // parse header (Authorization: Bearer <secret>) or x-bot-secret
-    const authHeader = req.headers['authorization'] || '';
-    const bearerMatch = typeof authHeader === 'string' ? authHeader.match(/^Bearer\s+(.+)$/i) : null;
+    const headerAuth = req.headers['authorization'] || '';
+    const bearerMatch = typeof headerAuth === 'string' ? headerAuth.match(/^Bearer\s+(.+)$/i) : null;
     const headerSecretRaw = req.headers['x-bot-secret'] || (bearerMatch ? bearerMatch[1] : null);
-
     const headerSecret = headerSecretRaw ? String(headerSecretRaw).trim() : '';
-    const expectedSecret = process.env.BOT_INTERNAL_SECRET ? String(process.env.BOT_INTERNAL_SECRET).trim() : '';
 
+    const expectedSecret = process.env.BOT_INTERNAL_SECRET ? String(process.env.BOT_INTERNAL_SECRET).trim() : '';
     console.log('headerSecret (trimmed):', JSON.stringify(headerSecret));
     console.log('expectedSecret (trimmed):', JSON.stringify(expectedSecret));
 
-    if (!headerSecret || headerSecret !== expectedSecret) {
+    if (!headerSecret || !expectedSecret || headerSecret !== expectedSecret) {
       console.warn('/internal/tg-sync: forbidden (bad or missing secret) - mismatch');
       return res.status(403).json({ error: 'forbidden' });
     }
 
     const { tgUser } = req.body;
-    if (!tgUser) return res.status(400).json({ error: 'missing tgUser' });
+    if (!tgUser || (typeof tgUser.id === 'undefined' || tgUser.id === null)) {
+      return res.status(400).json({ error: 'missing tgUser' });
+    }
 
-    // existing user creation/token logic continues unchanged...
-    let user = await User.findOne({ telegramId: tgUser.id });
-    if (!user) {
-      const publicId = 'USER' + Date.now();
-      user = await User.create({
-        telegramId: tgUser.id,
-        name: `${tgUser.first_name || ''} ${tgUser.last_name || ''}`.trim(),
-        userId: publicId,
-        password: 'bot-created',
-        referralId: `REF-${publicId}`
-      });
-      console.log('/internal/tg-sync: created user', user.userId);
-    } else {
-      console.log('/internal/tg-sync: found user', user.userId || user._id);
+    // normalize fields
+    const tgId = String(tgUser.id);
+    const chatId = String(tgUser.chatId || tgUser.id);
+    const username = tgUser.username || null;
+    const first_name = tgUser.first_name || tgUser.firstName || '';
+    const last_name = tgUser.last_name || tgUser.lastName || '';
+    const displayName = `${first_name} ${last_name}`.trim() || username || `tg-${tgId}`;
+
+    // 1) Upsert User by tgId (atomic)
+    const user = await User.findOneAndUpdate(
+      { tgId },
+      {
+        $set: {
+          username,
+          lastSeenAt: new Date(),
+        },
+        $setOnInsert: {
+          tgId,
+          name: displayName,
+          // create a stable but unique public userId - USER + timestamp + small random
+          userId: `USER${Date.now().toString().slice(-8)}${Math.floor(Math.random() * 90 + 10)}`,
+          password: 'bot-created', // not used for login; can be overwritten later via password reset flow
+          referralId: `REF${Math.random().toString(36).substr(2, 6).toUpperCase()}`,
+          createdAt: new Date()
+        }
+      },
+      { upsert: true, returnDocument: 'after' }
+    );
+
+    // 2) Upsert TgLink by chatId -> ensures one link per chat
+    const link = await TgLink.findOneAndUpdate(
+      { chatId },
+      {
+        $set: {
+          userId: String(user.userId || user._id),
+          updatedAt: new Date()
+        },
+        $setOnInsert: {
+          createdAt: new Date()
+        }
+      },
+      { upsert: true, returnDocument: 'after' }
+    );
+
+    // 3) Create short-lived one-time token (JWT). Use JWT_SECRET.
+    if (!process.env.JWT_SECRET) {
+      console.error('/internal/tg-sync: JWT_SECRET not configured; cannot sign token.');
+      return res.status(500).json({ error: 'server_misconfig' });
     }
 
     const oneTimeToken = jwt.sign({ sub: user.userId, t: 'one_time' }, process.env.JWT_SECRET, { expiresIn: '5m' });
-    return res.json({ oneTimeToken, isNew: ((Date.now() - new Date(user.createdAt).getTime()) < 5000), userId: user.userId });
+
+    console.log('/internal/tg-sync done:', {
+      tgId, chatId, userId: user.userId, linkId: link._id ? String(link._id) : null, tokenIssued: !!oneTimeToken
+    });
+
+    return res.json({
+      oneTimeToken,
+      isNew: ((Date.now() - new Date(user.createdAt).getTime()) < 10_000),
+      userId: user.userId,
+      linked: true
+    });
   } catch (err) {
-    console.error('internal/tg-sync error', err);
+    console.error('internal/tg-sync error', err && (err.stack || err.message || err));
     return res.status(500).json({ error: 'server_error' });
   }
 });
 
-
-
-
 /**
- * Consume one-time token and return session token for frontend
+ * Consume one-time token (issued by /internal/tg-sync) and return session token for frontend.
+ * The frontend (web app) will POST the oneTimeToken here to create a session (or link).
  */
 app.post('/auth/consume-token', async (req, res) => {
   try {
     const { token } = req.body;
     if (!token) return res.status(400).json({ error: 'missing token' });
 
-    const payload = jwt.verify(token, process.env.JWT_SECRET);
-    if (payload.t !== 'one_time') throw new Error('invalid token type');
+    if (!process.env.JWT_SECRET) {
+      console.error('/auth/consume-token: JWT_SECRET missing in env');
+      return res.status(500).json({ error: 'server_misconfig' });
+    }
+
+    let payload;
+    try {
+      payload = jwt.verify(token, process.env.JWT_SECRET);
+    } catch (e) {
+      console.warn('/auth/consume-token: invalid/expired token', e && e.message);
+      return res.status(401).json({ error: 'invalid_or_expired' });
+    }
+
+    if (payload.t !== 'one_time') {
+      return res.status(400).json({ error: 'invalid_token_type' });
+    }
 
     const user = await User.findOne({ userId: payload.sub });
-    if (!user) return res.status(404).json({ error: 'user not found' });
+    if (!user) return res.status(404).json({ error: 'user_not_found' });
 
-    // issue session token (adjust claims as needed)
+    // issue session token (7d) to frontend. Adjust claims as needed.
     const sessionToken = jwt.sign({ sub: user.userId }, process.env.JWT_SECRET, { expiresIn: '7d' });
-    return res.json({ token: sessionToken, user: { id: user.userId, name: user.name, telegramId: user.telegramId } });
+
+    return res.json({
+      token: sessionToken,
+      user: { id: user.userId, name: user.name, tgId: user.tgId || null }
+    });
   } catch (err) {
-    console.error('/auth/consume-token error', err?.message || err);
-    return res.status(401).json({ error: 'invalid or expired token' });
+    console.error('/auth/consume-token error', err && (err.stack || err.message || err));
+    return res.status(500).json({ error: 'server_error' });
   }
 });
 
 /**
- * Fallback: verify code endpoint (bot may call this)
- * Marks the code used atomically and creates TgLink.
+ * Fallback verify code endpoint (used by bot's /auth fallback)
+ * This logic marks code used and creates TgLink (atomic as before).
  */
 app.post('/api/telegram/verify-code', async (req, res) => {
   try {
@@ -306,14 +342,14 @@ app.post('/api/telegram/verify-code', async (req, res) => {
 
     if (!auth) return res.json({ success: false, message: 'invalid or expired code' });
 
-    // create/update link atomically: remove old ones and create new
+    // remove older links for this user or chat, then create new
     await TgLink.deleteMany({ $or: [{ userId: auth.userId }, { chatId }] });
     await TgLink.create({ userId: auth.userId, chatId, createdAt: new Date() });
 
     console.log('/api/telegram/verify-code: linked', auth.userId, '->', chatId);
     return res.json({ success: true });
   } catch (err) {
-    console.error('/api/telegram/verify-code error', err);
+    console.error('/api/telegram/verify-code error', err && (err.stack || err.message || err));
     return res.status(500).json({ success: false, message: 'server error' });
   }
 });
@@ -322,8 +358,6 @@ app.post('/api/telegram/verify-code', async (req, res) => {
 app.use((err, req, res, next) => {
   console.error("Middleware Error:", err?.message || err);
   if (String(err).toLowerCase().includes("cors")) {
-    // If a middleware passed a CORS-related Error object, send 403 with friendly message.
-    // Note: with the cb(null, false) approach above we should not hit this for origin denials.
     return res.status(403).json({ message: "CORS blocked" });
   }
   return res.status(500).json({ message: "Server error" });
