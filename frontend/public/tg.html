@@ -1,38 +1,108 @@
 <!doctype html>
 <html>
-  <head><meta charset="utf-8"><title>EliteWorld Telegram Entry</title></head>
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <title>EliteWorld — Telegram Entry</title>
+    <style>
+      :root { font-family: Inter, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial; }
+      body { margin: 0; height: 100vh; display: flex; align-items: center; justify-content: center; background: #f6f8fb; }
+      .card { background: #fff; padding: 20px 22px; border-radius: 12px; box-shadow: 0 8px 30px rgba(12,20,30,0.07); max-width: 420px; width: 94%; text-align: center; }
+      #status { color: #1f2937; font-size: 16px; line-height: 1.4; }
+      .small { margin-top: 10px; color: #6b7280; font-size: 13px; }
+      .btn { margin-top: 14px; display:inline-block; padding:8px 14px; border-radius:8px; background:#111827; color:#fff; text-decoration:none; font-size:14px; }
+    </style>
+  </head>
   <body>
-    <div id="status" style="font-family:system-ui, sans-serif; padding:20px;">Processing...</div>
+    <div class="card" role="main" aria-live="polite">
+      <div id="status">Processing your Telegram login…</div>
+      <div class="small" id="sub">Please wait — this should take a second.</div>
+      <div id="action" style="display:none;">
+        <a id="openApp" class="btn" href="#">Open App</a>
+      </div>
+    </div>
+
     <script>
-      (async () => {
+      (async function () {
+        // CONFIG: change this to your backend origin (no trailing slash).
+        // Use empty string '' if your frontend and backend are same origin.
+        const BACKEND_ORIGIN = 'https://eliteworld-production.up.railway.app'; // <<-- update if needed
+
+        function $(id){ return document.getElementById(id); }
+        function setStatus(text){ $('status').innerText = text; }
+
+        // read token from query (bot sends ?token=...)
         const params = new URLSearchParams(window.location.search);
-        const token = params.get('token');
-        
+        const token = params.get('token') || params.get('oneTimeToken');
+
         if (!token) {
-          document.getElementById('status').innerText = 'No token provided. Open this via Telegram bot.';
+          setStatus('No token in URL. Please open via the Telegram bot.');
+          $('sub').innerText = 'If you opened this manually, go back to the bot and press the button again.';
           return;
         }
 
+        setStatus('Authenticating with server…');
+
+        // build URL
+        const url = (BACKEND_ORIGIN ? BACKEND_ORIGIN : '') + '/auth/consume-token';
+
         try {
-          const resp = await fetch('https://eliteworld-production.up.railway.app/auth/consume-token', {
+          const resp = await fetch(url, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
+            credentials: 'include', // IMPORTANT: allow cookie from server
             body: JSON.stringify({ token })
           });
 
+          // If backend responded with CORS block or network error, resp.ok will be false or fetch would have thrown.
           if (!resp.ok) {
-            const data = await resp.json().catch(()=>({ error: 'invalid' }));
-            document.getElementById('status').innerText = 'Error: ' + (data.error || data.message || 'invalid token');
+            // Try to parse response body for a helpful message
+            let body = null;
+            try { body = await resp.json(); } catch(e){ /* ignore */ }
+            const msg = (body && (body.error || body.message)) ? (body.error || body.message) : `Server returned ${resp.status}`;
+            setStatus('Authentication failed: ' + msg);
+            $('sub').innerText = 'If this persists, contact support.';
             return;
           }
 
-          const data = await resp.json();
-          localStorage.setItem('sessionToken', data.token);
+          // backend may either set HttpOnly cookie (preferred) and return success, or return token in JSON for fallback.
+          const data = await resp.json().catch(()=>({}));
 
-          window.location.href = '/dashboard';
+          if (data && data.success) {
+            // cookie should be set by backend; continue to app
+            setStatus('Welcome ' + (data.user?.name || '') + ' — opening app…');
+            // redirect inside webapp to your SPA entry (change if needed)
+            setTimeout(() => { window.location.replace('/dashboard'); }, 600);
+            return;
+          }
+
+          // fallback: backend may return { token: '<sessionToken>', user: {...} }
+          if (data && data.token) {
+            try { localStorage.setItem('sessionToken', data.token); } catch(e) { console.warn('localStorage set failed', e); }
+            setStatus('Welcome ' + (data.user?.name || '') + ' — opening app…');
+            setTimeout(() => { window.location.replace('/dashboard'); }, 400);
+            return;
+          }
+
+          // another fallback: backend returns user object but no explicit success flag
+          if (data && data.user) {
+            setStatus('Welcome ' + (data.user.name || '') + ' — opening app…');
+            setTimeout(() => { window.location.replace('/dashboard'); }, 400);
+            return;
+          }
+
+          // unknown response
+          setStatus('Auth succeeded but response missing expected payload. Opening app anyway…');
+          setTimeout(() => { window.location.replace('/dashboard'); }, 600);
+
         } catch (err) {
-          console.error(err);
-          document.getElementById('status').innerText = 'Network error contacting backend.';
+          console.error('consume-token error', err);
+          setStatus('Network error. Could not contact server.');
+          $('sub').innerText = 'Check your internet connection or try again.';
+          // show a manual open-app button to let user try opening main site
+          const openBtn = $('openApp');
+          openBtn.href = '/dashboard';
+          $('action').style.display = 'block';
         }
       })();
     </script>

@@ -188,6 +188,7 @@ try {
  * - Returns signed oneTimeToken (short expiry) and userId/linked flag
  */
 // INTERNAL: /internal/tg-sync
+// INTERNAL: /internal/tg-sync
 app.post('/internal/tg-sync', async (req, res) => {
   try {
     const headerSecretRaw = req.headers['x-bot-secret'] || (req.headers['authorization'] || '').replace(/^Bearer\s+/i, '').trim();
@@ -209,7 +210,7 @@ app.post('/internal/tg-sync', async (req, res) => {
     const last = tgUser.last_name || tgUser.lastName || '';
     const displayName = `${first} ${last}`.trim() || username || `tg-${tgId}`;
 
-    // Upsert User by tgId
+    // Upsert User by tgId (atomic)
     const user = await User.findOneAndUpdate(
       { tgId },
       {
@@ -226,28 +227,55 @@ app.post('/internal/tg-sync', async (req, res) => {
       { upsert: true, returnDocument: 'after' }
     );
 
-    // Upsert TgLink by chatId
-    const link = await TgLink.findOneAndUpdate(
-      { chatId },
-      { $set: { userId: String(user.userId || user._id), updatedAt: new Date() }, $setOnInsert: { createdAt: new Date() } },
-      { upsert: true, returnDocument: 'after' }
-    );
+    // Ensure no conflicting TgLink documents exist (avoid unique index errors).
+    // Remove any existing mapping for this userId or this chatId, then create a single link.
+    try {
+      await TgLink.deleteMany({ $or: [{ userId: String(user.userId || user._id) }, { chatId }] });
+      const link = await TgLink.create({
+        userId: String(user.userId || user._id),
+        chatId,
+        createdAt: new Date(),
+        updatedAt: new Date()
+      });
 
-    // Issue one-time JWT
-    const oneTimeToken = jwt.sign({ sub: user.userId, t: 'one_time' }, process.env.JWT_SECRET, { expiresIn: '5m' });
+      const oneTimeToken = jwt.sign({ sub: user.userId, t: 'one_time' }, process.env.JWT_SECRET, { expiresIn: '5m' });
 
-    return res.json({ oneTimeToken, userId: user.userId, linked: true, isNew: ((Date.now() - new Date(user.createdAt).getTime()) < 10_000) });
+      return res.json({
+        oneTimeToken,
+        userId: user.userId,
+        linked: true,
+        isNew: ((Date.now() - new Date(user.createdAt).getTime()) < 10_000)
+      });
+    } catch (linkErr) {
+      // Defensive: if race created a conflicting doc, try to fetch existing link and proceed.
+      if (linkErr && linkErr.code === 11000) {
+        console.warn('TgLink create race detected, fetching existing link...');
+        const existing = await TgLink.findOne({ $or: [{ chatId }, { userId: String(user.userId || user._id) }] });
+        const oneTimeToken = jwt.sign({ sub: user.userId, t: 'one_time' }, process.env.JWT_SECRET, { expiresIn: '5m' });
+        return res.json({
+          oneTimeToken,
+          userId: user.userId,
+          linked: !!existing,
+          isNew: ((Date.now() - new Date(user.createdAt).getTime()) < 10_000)
+        });
+      }
+      console.error('internal/tg-sync link error:', linkErr && (linkErr.stack || linkErr.message || linkErr));
+      return res.status(500).json({ error: 'server_error' });
+    }
+
   } catch (err) {
-    console.error('internal/tg-sync error', err);
+    console.error('internal/tg-sync error', err && (err.stack || err.message || err));
     return res.status(500).json({ error: 'server_error' });
   }
 });
+
 
 
 /**
  * Consume one-time token (issued by /internal/tg-sync) and return session token for frontend.
  * The frontend (web app) will POST the oneTimeToken here to create a session (or link).
  */
+// Consume one-time token and set HttpOnly session cookie
 app.post('/auth/consume-token', async (req, res) => {
   try {
     const { token } = req.body;
@@ -273,11 +301,21 @@ app.post('/auth/consume-token', async (req, res) => {
     const user = await User.findOne({ userId: payload.sub });
     if (!user) return res.status(404).json({ error: 'user_not_found' });
 
-    // issue session token (7d) to frontend. Adjust claims as needed.
+    // Create a session token (or follow your existing session scheme)
     const sessionToken = jwt.sign({ sub: user.userId }, process.env.JWT_SECRET, { expiresIn: '7d' });
 
+    // Set HttpOnly cookie for the session (so frontend doesn't need to manage token)
+    const isProd = process.env.NODE_ENV === 'production';
+    res.cookie('refresh_token', sessionToken, {
+      httpOnly: true,
+      secure: isProd,
+      sameSite: isProd ? 'none' : 'lax',
+      path: '/',
+      maxAge: 7 * 24 * 60 * 60 * 1000
+    });
+
     return res.json({
-      token: sessionToken,
+      success: true,
       user: { id: user.userId, name: user.name, tgId: user.tgId || null }
     });
   } catch (err) {
@@ -285,6 +323,7 @@ app.post('/auth/consume-token', async (req, res) => {
     return res.status(500).json({ error: 'server_error' });
   }
 });
+
 
 /**
  * Fallback verify code endpoint (used by bot's /auth fallback)
