@@ -38,6 +38,17 @@ async function getLinkedUserId(chatId) {
   return link ? link.userId : null;
 }
 
+// ⭐ NEW: userId se referral code lao (referralId field se)
+async function getReferralCode(userId) {
+  if (!userId) return null;
+
+  // yaha assume kiya hai TgLink.userId == User.userId (jaise "USER357055890377")
+  const user = await User.findOne({ userId: String(userId) }).lean();
+
+  // agar referralId mila, woh return karo; warna fallback: userId
+  return user?.referralId || String(userId);
+}
+
 // 🔥 UPDATED: support referralCode
 async function requestOneTimeToken(tgUser, referralCode) {
   const url = `${BOT_BASE_URL}/internal/tg-sync`;
@@ -381,24 +392,32 @@ bot.on("callback_query", async (q) => {
       }
     }
 
-    if (data === "menu_refer") {
-      await bot.answerCallbackQuery(q.id, { text: "Referral info..." });
-      const userId = await getLinkedUserId(chatId);
-      if (!userId)
-        return bot.sendMessage(
-          chatId,
-          "❌ Link your account first with `/auth CODE`."
-        );
+   if (data === "menu_refer") {
+  await bot.answerCallbackQuery(q.id, { text: "Referral info..." });
 
-      const referLink = `${FRONTEND_URL}/signup?ref=${encodeURIComponent(
-        String(userId)
-      )}`;
-      return bot.sendMessage(
-        chatId,
-        `🤝 *Your referral link:*\n${referLink}\n\nShare it to earn rewards.`,
-        { parse_mode: "Markdown" }
-      );
-    }
+  const userId = await getLinkedUserId(chatId);
+  if (!userId) {
+    return bot.sendMessage(
+      chatId,
+      "❌ Link your account first with `/auth CODE`."
+    );
+  }
+
+  // ⭐ Get referralId from User
+  const referralCode = await getReferralCode(userId);
+
+  // ⭐ Same style as FriendsPage: Telegram deep-link
+  const referLink = `https://t.me/${BOT_USERNAME}?start=${encodeURIComponent(
+    referralCode
+  )}`;
+
+  return bot.sendMessage(
+    chatId,
+    `🤝 *Your referral link:*\n${referLink}\n\nShare it to earn rewards.`,
+    { parse_mode: "Markdown" }
+  );
+}
+
 
     if (data === "menu_help") {
       await bot.answerCallbackQuery(q.id, { text: "Help opened" });
@@ -531,23 +550,27 @@ bot.on("message", async (msg) => {
       }
     }
 
-    if (text === "🤝 Refer") {
-      const userId = await getLinkedUserId(chatId);
-      if (!userId) {
-        return bot.sendMessage(
-          chatId,
-          "❌ Link your account first with `/auth CODE`."
-        );
-      }
-      const referLink = `${FRONTEND_URL}/signup?ref=${encodeURIComponent(
-        String(userId)
-      )}`;
-      return bot.sendMessage(
-        chatId,
-        `🤝 *Your referral link:*\n${referLink}\n\nShare it to earn rewards.`,
-        { parse_mode: "Markdown" }
-      );
-    }
+  if (text === "🤝 Refer") {
+  const userId = await getLinkedUserId(chatId);
+  if (!userId) {
+    return bot.sendMessage(
+      chatId,
+      "❌ Link your account first with `/auth CODE`."
+    );
+  }
+
+  const referralCode = await getReferralCode(userId);
+  const referLink = `https://t.me/${BOT_USERNAME}?start=${encodeURIComponent(
+    referralCode
+  )}`;
+
+  return bot.sendMessage(
+    chatId,
+    `🤝 *Your referral link:*\n${referLink}\n\nShare it to earn rewards.`,
+    { parse_mode: "Markdown" }
+  );
+}
+
 
     if (text === "👤 Profile") {
       const oneTimeToken = await requestOneTimeToken(msg.from);
