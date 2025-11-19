@@ -138,7 +138,7 @@ app.use("/api/auth/register", authLimiter);
 
 /* -------------------- Health -------------------- */
 app.get("/api/health", (req, res) => {
-  console.log(`Health check from: ${req.ip || req.headers['x-forwarded-for'] || 'unknown'}`);
+  console.log(`Health check from: ${req.ip || req.headers["x-forwarded-for"] || "unknown"}`);
   return res.json({
     ok: true,
     env: process.env.NODE_ENV || "development",
@@ -175,8 +175,6 @@ try {
   app.get("/api/admin/ping", (req, res) => res.json({ ok: true }));
 }
 
-
-
 // -------------------- Auth helpers reused for Telegram consume-token --------------------
 const isProd = process.env.NODE_ENV === "production";
 
@@ -211,7 +209,10 @@ function setRefreshCookie(res, token) {
     maxAge: 7 * 24 * 60 * 60 * 1000,
   };
   res.cookie("refresh_token", token, cookieOpts);
-  console.log("setRefreshCookie(/auth/consume-token): refresh_token cookie set, secure=%s", isProd);
+  console.log(
+    "setRefreshCookie(/auth/consume-token): refresh_token cookie set, secure=%s",
+    isProd
+  );
 }
 
 /* -------------------- Telegram integration endpoints -------------------- */
@@ -226,28 +227,31 @@ function setRefreshCookie(res, token) {
  * - Upserts a TgLink by chatId linking user._id
  * - Returns signed oneTimeToken (short expiry) and userId/linked flag
  */
-// INTERNAL: /internal/tg-sync
-// INTERNAL: /internal/tg-sync
-app.post('/internal/tg-sync', async (req, res) => {
+app.post("/internal/tg-sync", async (req, res) => {
   try {
-    const headerSecretRaw = req.headers['x-bot-secret'] || (req.headers['authorization'] || '').replace(/^Bearer\s+/i, '').trim();
-    const headerSecret = headerSecretRaw ? String(headerSecretRaw).trim() : '';
-    const expectedSecret = process.env.BOT_INTERNAL_SECRET ? String(process.env.BOT_INTERNAL_SECRET).trim() : '';
+    const headerSecretRaw =
+      req.headers["x-bot-secret"] ||
+      (req.headers["authorization"] || "").replace(/^Bearer\s+/i, "").trim();
+    const headerSecret = headerSecretRaw ? String(headerSecretRaw).trim() : "";
+    const expectedSecret = process.env.BOT_INTERNAL_SECRET
+      ? String(process.env.BOT_INTERNAL_SECRET).trim()
+      : "";
     if (!headerSecret || headerSecret !== expectedSecret) {
-      return res.status(403).json({ error: 'forbidden' });
+      return res.status(403).json({ error: "forbidden" });
     }
 
     const { tgUser, referralCode, refCode, ref } = req.body;
-    if (!tgUser || (typeof tgUser.id === 'undefined' || tgUser.id === null)) {
-      return res.status(400).json({ error: 'missing tgUser' });
+    if (!tgUser || (typeof tgUser.id === "undefined" || tgUser.id === null)) {
+      return res.status(400).json({ error: "missing tgUser" });
     }
 
     const tgId = String(tgUser.id);
     const chatId = String(tgUser.chatId || tgUser.id);
     const username = tgUser.username || null;
-    const first = tgUser.first_name || tgUser.firstName || '';
-    const last = tgUser.last_name || tgUser.lastName || '';
-    const displayName = `${first} ${last}`.trim() || username || `tg-${tgId}`;
+    const first = tgUser.first_name || tgUser.firstName || "";
+    const last = tgUser.last_name || tgUser.lastName || "";
+    const displayName =
+      `${first} ${last}`.trim() || username || `tg-${tgId}`;
 
     // 👇 yaha se referralCode normalize
     const usedReferralCodeRaw = referralCode || refCode || ref || null;
@@ -268,14 +272,14 @@ app.post('/internal/tg-sync', async (req, res) => {
           sponsor.userId,
         ];
         console.log(
-          '[tg-sync] sponsor mil gaya',
+          "[tg-sync] sponsor mil gaya",
           usedReferralCode,
-          '->',
+          "->",
           sponsorId
         );
       } else {
         console.log(
-          '[tg-sync] referral code mila, par sponsor nahi mila:',
+          "[tg-sync] referral code mila, par sponsor nahi mila:",
           usedReferralCode
         );
       }
@@ -293,11 +297,11 @@ app.post('/internal/tg-sync', async (req, res) => {
       user = await User.create({
         tgId,
         name: displayName,
-        password: 'bot-created',
+        password: "bot-created",
 
-        userId: `USER${Date.now().toString().slice(-10)}${Math.floor(
-          Math.random() * 90 + 10
-        )}`,
+        userId: `USER${Date.now()
+          .toString()
+          .slice(-10)}${Math.floor(Math.random() * 90 + 10)}`,
 
         // ✅ Referral fields
         sponsorId, // null hoga agar referral code nahi tha / galat tha
@@ -309,25 +313,30 @@ app.post('/internal/tg-sync', async (req, res) => {
           .substr(2, 6)
           .toUpperCase()}`,
 
-        // basic account defaults
-        tradePower: 100,
+        // basic account defaults (NO free TP / ROI lot on just Telegram link)
+        tradePower: 0,
         dailyROI: 6,
-        roiLots: [
-          {
-            amount: 100,
-            snapshotROI: 6,
-          },
-        ],
+        roiLots: [],
 
         lastSeenAt: now,
         createdAt: now,
       });
-      console.log('[tg-sync] New user created for tgId=', tgId, 'userId=', user.userId);
+      console.log(
+        "[tg-sync] New user created for tgId=",
+        tgId,
+        "userId=",
+        user.userId
+      );
     } else {
       // 👴 Purana user: sirf lastSeen update karo
       user.lastSeenAt = now;
       await user.save();
-      console.log('[tg-sync] Existing user updated for tgId=', tgId, 'userId=', user.userId);
+      console.log(
+        "[tg-sync] Existing user updated for tgId=",
+        tgId,
+        "userId=",
+        user.userId
+      );
     }
 
     // TgLink mapping same rakho jaise pehle tha
@@ -335,7 +344,7 @@ app.post('/internal/tg-sync', async (req, res) => {
       await TgLink.deleteMany({
         $or: [{ userId: String(user.userId || user._id) }, { chatId }],
       });
-      const link = await TgLink.create({
+      await TgLink.create({
         userId: String(user.userId || user._id),
         chatId,
         createdAt: new Date(),
@@ -343,9 +352,9 @@ app.post('/internal/tg-sync', async (req, res) => {
       });
 
       const oneTimeToken = jwt.sign(
-        { sub: user.userId, t: 'one_time' },
+        { sub: user.userId, t: "one_time" },
         process.env.JWT_SECRET,
-        { expiresIn: '5m' }
+        { expiresIn: "5m" }
       );
 
       return res.json({
@@ -356,14 +365,14 @@ app.post('/internal/tg-sync', async (req, res) => {
       });
     } catch (linkErr) {
       if (linkErr && linkErr.code === 11000) {
-        console.warn('TgLink create race detected, fetching existing link...');
+        console.warn("TgLink create race detected, fetching existing link...");
         const existing = await TgLink.findOne({
           $or: [{ chatId }, { userId: String(user.userId || user._id) }],
         });
         const oneTimeToken = jwt.sign(
-          { sub: user.userId, t: 'one_time' },
+          { sub: user.userId, t: "one_time" },
           process.env.JWT_SECRET,
-          { expiresIn: '5m' }
+          { expiresIn: "5m" }
         );
         return res.json({
           oneTimeToken,
@@ -373,45 +382,32 @@ app.post('/internal/tg-sync', async (req, res) => {
         });
       }
       console.error(
-        'internal/tg-sync link error:',
+        "internal/tg-sync link error:",
         linkErr && (linkErr.stack || linkErr.message || linkErr)
       );
-      return res.status(500).json({ error: 'server_error' });
+      return res.status(500).json({ error: "server_error" });
     }
   } catch (err) {
     console.error(
-      'internal/tg-sync error',
+      "internal/tg-sync error",
       err && (err.stack || err.message || err)
     );
-    return res.status(500).json({ error: 'server_error' });
+    return res.status(500).json({ error: "server_error" });
   }
 });
 
-
-
-
 /**
  * Consume one-time token (issued by /internal/tg-sync) and return session token for frontend.
- * The frontend (web app) will POST the oneTimeToken here to create a session (or link).
  */
-// Consume one-time token and set HttpOnly session cookie
-// Consume one-time token and set HttpOnly session cookie
-/**
- * Consume one-time token (issued by /internal/tg-sync) and return session token for frontend.
- * - Verifies oneTimeToken (JWT_SECRET)
- * - Finds user
- * - Creates refresh token (REFRESH_SECRET) + cookie "refresh_token"
- * - Creates access token (JWT_SECRET) and returns as "token" in JSON
- */
-// Consume one-time token and set HttpOnly session cookie + return access token
-// Consume one-time token and set proper refresh + return access token
 app.post("/auth/consume-token", async (req, res) => {
   try {
     const { token } = req.body;
     if (!token) return res.status(400).json({ error: "missing token" });
 
     if (!process.env.JWT_SECRET || !process.env.REFRESH_SECRET) {
-      console.error("/auth/consume-token: JWT_SECRET or REFRESH_SECRET missing in env");
+      console.error(
+        "/auth/consume-token: JWT_SECRET or REFRESH_SECRET missing in env"
+      );
       return res.status(500).json({ error: "server_misconfig" });
     }
 
@@ -419,7 +415,10 @@ app.post("/auth/consume-token", async (req, res) => {
     try {
       payload = jwt.verify(token, process.env.JWT_SECRET);
     } catch (e) {
-      console.warn("/auth/consume-token: invalid/expired token", e && e.message);
+      console.warn(
+        "/auth/consume-token: invalid/expired token",
+        e && e.message
+      );
       return res.status(401).json({ error: "invalid_or_expired" });
     }
 
@@ -430,75 +429,76 @@ app.post("/auth/consume-token", async (req, res) => {
     const user = await User.findOne({ userId: payload.sub });
     if (!user) return res.status(404).json({ error: "user_not_found" });
 
-    // ✅ 1) Proper REFRESH token (same as /api/auth/refresh expects)
+    // ✅ 1) Proper REFRESH token
     const refreshToken = jwt.sign(
       { userId: user.userId },
       process.env.REFRESH_SECRET,
       { expiresIn: "7d" }
     );
 
-    const isProd = process.env.NODE_ENV === "production";
+    const isProdEnv = process.env.NODE_ENV === "production";
     res.cookie("refresh_token", refreshToken, {
       httpOnly: true,
-      secure: isProd,
-      sameSite: isProd ? "none" : "lax",
+      secure: isProdEnv,
+      sameSite: isProdEnv ? "none" : "lax",
       path: "/",
       maxAge: 7 * 24 * 60 * 60 * 1000,
     });
 
-    // ✅ 2) Access token (same payload as /login)
+    // ✅ 2) Access token
     const accessToken = jwt.sign(
       { userId: user.userId, id: user._id },
       process.env.JWT_SECRET,
       { expiresIn: "15m" }
     );
 
-    // ✅ 3) Return token so frontend localStorage me rakh sake
+    // ✅ 3) Return token
     return res.json({
-      // success flag optional, but rakh lete hain:
       success: true,
       token: accessToken,
       user: { id: user.userId, name: user.name, tgId: user.tgId || null },
     });
   } catch (err) {
-    console.error("/auth/consume-token error", err && (err.stack || err.message || err));
+    console.error(
+      "/auth/consume-token error",
+      err && (err.stack || err.message || err)
+    );
     return res.status(500).json({ error: "server_error" });
   }
 });
 
-
-
-
-
-
-
 /**
  * Fallback verify code endpoint (used by bot's /auth fallback)
- * This logic marks code used and creates TgLink (atomic as before).
  */
-app.post('/api/telegram/verify-code', async (req, res) => {
+app.post("/api/telegram/verify-code", async (req, res) => {
   try {
     const { code, chatId } = req.body;
-    if (!code) return res.json({ success: false, message: 'missing code' });
+    if (!code) return res.json({ success: false, message: "missing code" });
 
     const now = new Date();
     const auth = await TgAuthCode.findOneAndUpdate(
       { code: code, used: false, expiresAt: { $gt: now } },
       { $set: { used: true, usedAt: now } },
-      { returnDocument: 'after' }
+      { returnDocument: "after" }
     );
 
-    if (!auth) return res.json({ success: false, message: 'invalid or expired code' });
+    if (!auth)
+      return res.json({
+        success: false,
+        message: "invalid or expired code",
+      });
 
-    // remove older links for this user or chat, then create new
     await TgLink.deleteMany({ $or: [{ userId: auth.userId }, { chatId }] });
     await TgLink.create({ userId: auth.userId, chatId, createdAt: new Date() });
 
-    console.log('/api/telegram/verify-code: linked', auth.userId, '->', chatId);
+    console.log("/api/telegram/verify-code: linked", auth.userId, "->", chatId);
     return res.json({ success: true });
   } catch (err) {
-    console.error('/api/telegram/verify-code error', err && (err.stack || err.message || err));
-    return res.status(500).json({ success: false, message: 'server error' });
+    console.error(
+      "/api/telegram/verify-code error",
+      err && (err.stack || err.message || err)
+    );
+    return res.status(500).json({ success: false, message: "server error" });
   }
 });
 
@@ -519,10 +519,17 @@ app.use((req, res) => {
 /* -------------------- Start -------------------- */
 (async () => {
   try {
-    console.log("Connecting Mongo:", MONGO_URI ? MONGO_URI.replace(/(mongodb.*:).*@/, "$1****@") : "(not set)");
+    console.log(
+      "Connecting Mongo:",
+      MONGO_URI
+        ? MONGO_URI.replace(/(mongodb.*:).*@/, "$1****@")
+        : "(not set)"
+    );
     await mongoose.connect(MONGO_URI, { serverSelectionTimeoutMS: 10000 });
     console.log("MongoDB Connected");
-    app.listen(APP_PORT, () => console.log(`🚀 Server running on port ${APP_PORT}`));
+    app.listen(APP_PORT, () =>
+      console.log(`🚀 Server running on port ${APP_PORT}`)
+    );
   } catch (err) {
     console.error("Mongo Error:", err?.message || err);
     process.exit(1);
