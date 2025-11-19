@@ -12,6 +12,7 @@ const TELEGRAM_TOKEN = process.env.TELEGRAM_TOKEN;
 const BOT_BASE_URL = (process.env.BOT_BACKEND_URL || process.env.BOT_BASE_URL || "http://localhost:5000").replace(/\/$/, "");
 const FRONTEND_URL = (process.env.FRONTEND_URL || process.env.BOT_FRONTEND_URL || "http://localhost:3000").replace(/\/$/, "");
 const BOT_INTERNAL_SECRET = (process.env.BOT_INTERNAL_SECRET || "").trim();
+const BOT_USERNAME = process.env.BOT_USERNAME || "aigrowbot"; // yaha apna bot username daal
 
 if (!TELEGRAM_TOKEN || !process.env.MONGO_URI || !BOT_INTERNAL_SECRET) {
   console.error("Missing TELEGRAM_TOKEN / MONGO_URI / BOT_INTERNAL_SECRET");
