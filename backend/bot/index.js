@@ -123,6 +123,23 @@ bot.on("polling_error", async (err) => {
   }
 });
 
+
+// NEW: persistent reply keyboard (bottom bar, like AiEarn)
+function persistentReplyKeyboard() {
+  return {
+    reply_markup: {
+      keyboard: [
+        [{ text: "🌟 Earn" }, { text: "📝 Tasks" }],
+        [{ text: "🤝 Refer" }, { text: "👤 Profile" }],
+        [{ text: "❓ Help" }],
+      ],
+      resize_keyboard: true,   // mobile pe achha fit
+      is_persistent: true,     // chat me same keyboard bana rahe
+    },
+  };
+}
+
+
 // utility: main menu keyboard
 function mainMenuKeyboard(oneTimeToken) {
   const webAppBase = `${FRONTEND_URL}/tg`;
@@ -205,13 +222,18 @@ bot.onText(/\/start(?:\s+(.+))?/, async (msg, match) => {
       },
     };
 
-    await bot.sendMessage(chatId, text, replyOptions);
-    // also send a persistent menu (inline) after a small delay
-    setTimeout(
-      () =>
-        bot.sendMessage(chatId, "Main menu:", mainMenuKeyboard(oneTimeToken)),
-      350
-    );
+   await bot.sendMessage(chatId, text, replyOptions);
+
+// 1) Niche permanent reply keyboard (AiEarn style)
+setTimeout(() => {
+  bot.sendMessage(chatId, "Main menu:", persistentReplyKeyboard());
+}, 200);
+
+// 2) Agar chahe to upar wala inline menu bhi rakh sakta hai (optional):
+// setTimeout(() => {
+//   bot.sendMessage(chatId, "Inline menu:", mainMenuKeyboard(oneTimeToken));
+// }, 400);
+
     console.log(
       `/start handled for chatId=${chatId} tokenPresent=${!!oneTimeToken}`
     );
@@ -396,11 +418,12 @@ bot.on("callback_query", async (q) => {
 });
 
 // handle web_app_data (when web app sends data back to bot)
+// handle web_app_data + reply keyboard buttons + fallback
 bot.on("message", async (msg) => {
   try {
     const chatId = msg.chat.id;
 
-    // web_app_data from mini app
+    // 1) web_app_data from mini app
     if (msg.web_app_data && msg.web_app_data.data) {
       let payload = null;
       try {
@@ -418,11 +441,13 @@ bot.on("message", async (msg) => {
               chatId,
               "❌ You are not linked. Please link your account first."
             );
+
           const resp = await axios.post(
             `${BOT_BASE_URL}/api/telegram/claim`,
             { userId, rewardId: payload.id },
             { timeout: 7000 }
           );
+
           if (resp?.data?.success) {
             return bot.sendMessage(
               chatId,
@@ -431,9 +456,7 @@ bot.on("message", async (msg) => {
           } else {
             return bot.sendMessage(
               chatId,
-              `❌ Could not claim reward: ${
-                resp?.data?.message || "Try again"
-              }`
+              `❌ Could not claim reward: ${resp?.data?.message || "Try again"}`
             );
           }
         } catch (e) {
@@ -448,14 +471,107 @@ bot.on("message", async (msg) => {
       return bot.sendMessage(chatId, "✅ Data received. Thanks!");
     }
 
-    // ignore other non-text messages here
+    // 2) ignore non-text messages
     if (!msg.text) return;
 
     const text = (msg.text || "").trim();
-    // ignore commands already handled above
+
+    // 3) ignore commands handled above
     if (text.startsWith("/start") || text.startsWith("/auth")) return;
 
-    // **No AI now** — just check link + reply basic message
+    // 4) reply keyboard buttons
+    if (text === "🌟 Earn") {
+      const oneTimeToken = await requestOneTimeToken(msg.from);
+      const webApp = `${FRONTEND_URL}/tg?token=${encodeURIComponent(
+        oneTimeToken || ""
+      )}&source=telegram&tab=earn`;
+
+      return bot.sendMessage(chatId, "Open Earn in the mini-app:", {
+        reply_markup: {
+          inline_keyboard: [[{ text: "Open Earn", web_app: { url: webApp } }]],
+        },
+      });
+    }
+
+    if (text === "📝 Tasks") {
+      try {
+        const userId = await getLinkedUserId(chatId);
+        if (!userId) {
+          return bot.sendMessage(
+            chatId,
+            "❌ You are not linked. Use `/auth CODE` from your website profile."
+          );
+        }
+
+        const resp = await axios.get(
+          `${BOT_BASE_URL}/api/telegram/tasks?userId=${userId}`,
+          { timeout: 7000 }
+        );
+        const tasks = resp?.data?.tasks || [];
+
+        if (!tasks.length)
+          return bot.sendMessage(
+            chatId,
+            "No tasks available right now. Open the app for more."
+          );
+
+        let out = `📋 *Available Tasks (${tasks.length})*\n\n`;
+        tasks.slice(0, 5).forEach((t, i) => {
+          out += `*${i + 1}.* ${t.title} — _${t.reward}_\n`;
+        });
+        out += `\nOpen the mini-app for full details.`;
+
+        return bot.sendMessage(chatId, out, { parse_mode: "Markdown" });
+      } catch (e) {
+        console.warn("tasks fetch failed:", e?.message || e);
+        return bot.sendMessage(
+          chatId,
+          "Could not fetch tasks — open the mini-app."
+        );
+      }
+    }
+
+    if (text === "🤝 Refer") {
+      const userId = await getLinkedUserId(chatId);
+      if (!userId) {
+        return bot.sendMessage(
+          chatId,
+          "❌ Link your account first with `/auth CODE`."
+        );
+      }
+      const referLink = `${FRONTEND_URL}/signup?ref=${encodeURIComponent(
+        String(userId)
+      )}`;
+      return bot.sendMessage(
+        chatId,
+        `🤝 *Your referral link:*\n${referLink}\n\nShare it to earn rewards.`,
+        { parse_mode: "Markdown" }
+      );
+    }
+
+    if (text === "👤 Profile") {
+      const oneTimeToken = await requestOneTimeToken(msg.from);
+      const webApp = `${FRONTEND_URL}/tg?token=${encodeURIComponent(
+        oneTimeToken || ""
+      )}&source=telegram`;
+
+      return bot.sendMessage(chatId, "Open your profile:", {
+        reply_markup: {
+          inline_keyboard: [
+            [{ text: "Open Profile", web_app: { url: webApp } }],
+          ],
+        },
+      });
+    }
+
+    if (text === "❓ Help") {
+      return bot.sendMessage(
+        chatId,
+        "Need help? Open the mini-app or contact support via the website."
+      );
+    }
+
+    // 5) ⭐ FALLBACK (important)
     const userId = await getLinkedUserId(chatId);
     if (!userId) {
       return bot.sendMessage(
@@ -465,10 +581,9 @@ bot.on("message", async (msg) => {
       );
     }
 
-    // Simple static reply instead of OpenAI
     return bot.sendMessage(
       chatId,
-      "✅ Your Telegram is linked with your EliteWorld account.\nUse the menu or 'Open EliteWorld' button to manage your account."
+      "✅ Your Telegram is linked with your EliteWorld account.\nUse the menu buttons below to continue."
     );
   } catch (err) {
     console.error(
@@ -480,6 +595,7 @@ bot.on("message", async (msg) => {
     } catch (e) {}
   }
 });
+
 
 // graceful shutdown handlers
 process.on("uncaughtException", async (err) => {
