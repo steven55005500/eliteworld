@@ -187,25 +187,13 @@ try {
  * - Upserts a TgLink by chatId linking user._id
  * - Returns signed oneTimeToken (short expiry) and userId/linked flag
  */
+// INTERNAL: /internal/tg-sync
 app.post('/internal/tg-sync', async (req, res) => {
   try {
-    // debug header info
-    console.log('/internal/tg-sync invoked. headers:', {
-      'x-bot-secret': req.headers['x-bot-secret'],
-      authorization: req.headers['authorization'],
-    });
-
-    const headerAuth = req.headers['authorization'] || '';
-    const bearerMatch = typeof headerAuth === 'string' ? headerAuth.match(/^Bearer\s+(.+)$/i) : null;
-    const headerSecretRaw = req.headers['x-bot-secret'] || (bearerMatch ? bearerMatch[1] : null);
+    const headerSecretRaw = req.headers['x-bot-secret'] || (req.headers['authorization'] || '').replace(/^Bearer\s+/i, '').trim();
     const headerSecret = headerSecretRaw ? String(headerSecretRaw).trim() : '';
-
     const expectedSecret = process.env.BOT_INTERNAL_SECRET ? String(process.env.BOT_INTERNAL_SECRET).trim() : '';
-    console.log('headerSecret (trimmed):', JSON.stringify(headerSecret));
-    console.log('expectedSecret (trimmed):', JSON.stringify(expectedSecret));
-
-    if (!headerSecret || !expectedSecret || headerSecret !== expectedSecret) {
-      console.warn('/internal/tg-sync: forbidden (bad or missing secret) - mismatch');
+    if (!headerSecret || headerSecret !== expectedSecret) {
       return res.status(403).json({ error: 'forbidden' });
     }
 
@@ -214,73 +202,47 @@ app.post('/internal/tg-sync', async (req, res) => {
       return res.status(400).json({ error: 'missing tgUser' });
     }
 
-    // normalize fields
     const tgId = String(tgUser.id);
     const chatId = String(tgUser.chatId || tgUser.id);
     const username = tgUser.username || null;
-    const first_name = tgUser.first_name || tgUser.firstName || '';
-    const last_name = tgUser.last_name || tgUser.lastName || '';
-    const displayName = `${first_name} ${last_name}`.trim() || username || `tg-${tgId}`;
+    const first = tgUser.first_name || tgUser.firstName || '';
+    const last = tgUser.last_name || tgUser.lastName || '';
+    const displayName = `${first} ${last}`.trim() || username || `tg-${tgId}`;
 
-    // 1) Upsert User by tgId (atomic)
+    // Upsert User by tgId
     const user = await User.findOneAndUpdate(
       { tgId },
       {
-        $set: {
-          username,
-          lastSeenAt: new Date(),
-        },
+        $set: { username, lastSeenAt: new Date() },
         $setOnInsert: {
           tgId,
           name: displayName,
-          // create a stable but unique public userId - USER + timestamp + small random
-          userId: `USER${Date.now().toString().slice(-8)}${Math.floor(Math.random() * 90 + 10)}`,
-          password: 'bot-created', // not used for login; can be overwritten later via password reset flow
-          referralId: `REF${Math.random().toString(36).substr(2, 6).toUpperCase()}`,
+          userId: `USER${Date.now().toString().slice(-10)}${Math.floor(Math.random()*90+10)}`,
+          password: 'bot-created',
+          referralId: `REF-${Math.random().toString(36).substr(2,6).toUpperCase()}`,
           createdAt: new Date()
         }
       },
       { upsert: true, returnDocument: 'after' }
     );
 
-    // 2) Upsert TgLink by chatId -> ensures one link per chat
+    // Upsert TgLink by chatId
     const link = await TgLink.findOneAndUpdate(
       { chatId },
-      {
-        $set: {
-          userId: String(user.userId || user._id),
-          updatedAt: new Date()
-        },
-        $setOnInsert: {
-          createdAt: new Date()
-        }
-      },
+      { $set: { userId: String(user.userId || user._id), updatedAt: new Date() }, $setOnInsert: { createdAt: new Date() } },
       { upsert: true, returnDocument: 'after' }
     );
 
-    // 3) Create short-lived one-time token (JWT). Use JWT_SECRET.
-    if (!process.env.JWT_SECRET) {
-      console.error('/internal/tg-sync: JWT_SECRET not configured; cannot sign token.');
-      return res.status(500).json({ error: 'server_misconfig' });
-    }
-
+    // Issue one-time JWT
     const oneTimeToken = jwt.sign({ sub: user.userId, t: 'one_time' }, process.env.JWT_SECRET, { expiresIn: '5m' });
 
-    console.log('/internal/tg-sync done:', {
-      tgId, chatId, userId: user.userId, linkId: link._id ? String(link._id) : null, tokenIssued: !!oneTimeToken
-    });
-
-    return res.json({
-      oneTimeToken,
-      isNew: ((Date.now() - new Date(user.createdAt).getTime()) < 10_000),
-      userId: user.userId,
-      linked: true
-    });
+    return res.json({ oneTimeToken, userId: user.userId, linked: true, isNew: ((Date.now() - new Date(user.createdAt).getTime()) < 10_000) });
   } catch (err) {
-    console.error('internal/tg-sync error', err && (err.stack || err.message || err));
+    console.error('internal/tg-sync error', err);
     return res.status(500).json({ error: 'server_error' });
   }
 });
+
 
 /**
  * Consume one-time token (issued by /internal/tg-sync) and return session token for frontend.

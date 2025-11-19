@@ -54,30 +54,20 @@ async function getLinkedUserId(chatId) {
 
 async function requestOneTimeToken(tgUser) {
   const url = `${BOT_BASE_URL}/internal/tg-sync`;
-  const payload = { tgUser };
   const headers = {
-    Authorization: `Bearer ${BOT_INTERNAL_SECRET}`,
     "Content-Type": "application/json",
-    "x-bot-secret": BOT_INTERNAL_SECRET
+    "x-bot-secret": BOT_INTERNAL_SECRET,           // MUST match backend
+    Authorization: `Bearer ${BOT_INTERNAL_SECRET}` // optional duplicate
   };
-
-  for (let attempt = 1; attempt <= 2; attempt++) {
-    try {
-      const resp = await axios.post(url, payload, { headers, timeout: 6000 });
-      if (resp?.data?.oneTimeToken) return resp.data.oneTimeToken;
-      return null;
-    } catch (err) {
-      const serverBody = err?.response?.data;
-      console.error(`requestOneTimeToken error (attempt ${attempt}):`, serverBody || err?.message || err);
-      if (attempt === 1 && (!err.response || err.code === "ECONNABORTED" || err.code === "ENOTFOUND")) {
-        await new Promise(r => setTimeout(r, 400));
-        continue;
-      }
-      return null;
-    }
+  try {
+    const resp = await axios.post(url, { tgUser }, { headers, timeout: 7000 });
+    return resp?.data?.oneTimeToken || null;
+  } catch (err) {
+    console.error('requestOneTimeToken error:', err?.response?.data || err.message || err);
+    return null;
   }
-  return null;
 }
+
 
 // start polling safely (delete webhook first)
 (async () => {
