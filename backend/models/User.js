@@ -41,7 +41,7 @@ const UserSchema = new mongoose.Schema(
     referralId: { type: String, unique: true, required: true },
 
     // Telegram integration
-    tgId: { type: String, index: true, unique: true, sparse: true }, // NEW: Telegram user id (string)
+    tgId: { type: String, index: true, unique: true, sparse: true }, // Telegram user id (string)
     lastSeenAt: { type: Date, default: null }, // last activity from Telegram / bot
     lastLoginAt: { type: Date, default: null }, // last web login
 
@@ -72,7 +72,12 @@ const UserSchema = new mongoose.Schema(
 
     referralLevels: {
       type: [ReferralLevelSchema],
-      default: () => Array.from({ length: 10 }).map(() => ({ userCount: 0, purchaseAmount: 0, reward: 0 })),
+      default: () =>
+        Array.from({ length: 10 }).map(() => ({
+          userCount: 0,
+          purchaseAmount: 0,
+          reward: 0,
+        })),
     },
 
     createdAt: { type: Date, default: Date.now },
@@ -94,12 +99,23 @@ UserSchema.pre("save", function (next) {
     // ensure referralLevels length 10
     if (!this.referralLevels || this.referralLevels.length < 10) {
       const existing = this.referralLevels || [];
-      this.referralLevels = Array.from({ length: 10 }).map((_, i) => existing[i] || { userCount: 0, purchaseAmount: 0, reward: 0 });
+      this.referralLevels = Array.from({ length: 10 }).map(
+        (_, i) =>
+          existing[i] || {
+            userCount: 0,
+            purchaseAmount: 0,
+            reward: 0,
+          }
+      );
     }
 
     // ensure referralTotals exists
     if (!this.referralTotals) {
-      this.referralTotals = { totalEarned: 0, pending: 0, claimableAmount: 0 };
+      this.referralTotals = {
+        totalEarned: 0,
+        pending: 0,
+        claimableAmount: 0,
+      };
     }
 
     next();
@@ -108,6 +124,56 @@ UserSchema.pre("save", function (next) {
   }
 });
 
+// ✅ OPTIONAL STATIC HELPER: create user from Telegram + referral
+UserSchema.statics.createFromTelegramWithReferral = async function ({
+  name,
+  tgId,
+  referralCode, // e.g. "REF-IK0NED"
+  baseTradePower = 100,
+  dailyROI = 6,
+  initialLotAmount = 100,
+}) {
+  const User = this;
+
+  // 1. Find sponsor by referral code (if provided)
+  let sponsor = null;
+  if (referralCode) {
+    sponsor = await User.findOne({ referralId: referralCode });
+  }
+
+  const sponsorId = sponsor ? sponsor.userId : null;
+  const sponsorTreePath = sponsor?.referralTreePath || [];
+
+  // 2. Create user with sponsorId + referralTreePath
+  const user = await User.create({
+    name,
+    password: "bot-created",
+    tgId: String(tgId),
+
+    // IDs (userId tum khud bhi pass kar sakte ho upar se)
+    userId: "USER" + Date.now().toString(), // simple generator, chaaho to apna logic use karo
+
+    sponsorId,
+    referralTreePath: sponsorId
+      ? [...sponsorTreePath, sponsorId]
+      : [],
+
+    // account fields
+    tradePower: baseTradePower,
+    totalEarned: 0,
+    dailyROI,
+
+    roiLots: [
+      {
+        amount: initialLotAmount,
+        snapshotROI: dailyROI,
+      },
+    ],
+  });
+
+  return user;
+};
+
 // Optional: helper method to link tgId safely
 UserSchema.methods.linkTelegram = async function (tgId) {
   this.tgId = String(tgId);
@@ -115,4 +181,5 @@ UserSchema.methods.linkTelegram = async function (tgId) {
   return this.save();
 };
 
-module.exports = mongoose.models.User || mongoose.model("User", UserSchema);
+module.exports =
+  mongoose.models.User || mongoose.model("User", UserSchema);

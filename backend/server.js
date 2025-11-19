@@ -237,7 +237,7 @@ app.post('/internal/tg-sync', async (req, res) => {
       return res.status(403).json({ error: 'forbidden' });
     }
 
-    const { tgUser } = req.body;
+    const { tgUser, referralCode, refCode, ref } = req.body;
     if (!tgUser || (typeof tgUser.id === 'undefined' || tgUser.id === null)) {
       return res.status(400).json({ error: 'missing tgUser' });
     }
@@ -249,64 +249,144 @@ app.post('/internal/tg-sync', async (req, res) => {
     const last = tgUser.last_name || tgUser.lastName || '';
     const displayName = `${first} ${last}`.trim() || username || `tg-${tgId}`;
 
-    // Upsert User by tgId (atomic)
-    const user = await User.findOneAndUpdate(
-      { tgId },
-      {
-        $set: { username, lastSeenAt: new Date() },
-        $setOnInsert: {
-          tgId,
-          name: displayName,
-          userId: `USER${Date.now().toString().slice(-10)}${Math.floor(Math.random()*90+10)}`,
-          password: 'bot-created',
-          referralId: `REF-${Math.random().toString(36).substr(2,6).toUpperCase()}`,
-          createdAt: new Date()
-        }
-      },
-      { upsert: true, returnDocument: 'after' }
-    );
+    // 👇 yaha se referralCode normalize
+    const usedReferralCodeRaw = referralCode || refCode || ref || null;
+    const usedReferralCode = usedReferralCodeRaw
+      ? String(usedReferralCodeRaw).trim().toUpperCase()
+      : null;
 
-    // Ensure no conflicting TgLink documents exist (avoid unique index errors).
-    // Remove any existing mapping for this userId or this chatId, then create a single link.
+    let sponsorId = null;
+    let referralTreePath = [];
+
+    // 👇 Agar referral code aaya hai to sponsor dhundo
+    if (usedReferralCode) {
+      const sponsor = await User.findOne({ referralId: usedReferralCode });
+      if (sponsor) {
+        sponsorId = sponsor.userId; // ya sponsor._id bhi rakh sakte the, tumne userId choose kiya hai
+        referralTreePath = [
+          ...(sponsor.referralTreePath || []),
+          sponsor.userId,
+        ];
+        console.log(
+          '[tg-sync] sponsor mil gaya',
+          usedReferralCode,
+          '->',
+          sponsorId
+        );
+      } else {
+        console.log(
+          '[tg-sync] referral code mila, par sponsor nahi mila:',
+          usedReferralCode
+        );
+      }
+    }
+
+    const now = new Date();
+
+    // 🔁 Pehle check karo user exist karta hai ya nahi
+    let user = await User.findOne({ tgId });
+
+    let isNew = false;
+    if (!user) {
+      // 🆕 Naya user (yahi pe sponsorId + referralTreePath set karte hain)
+      isNew = true;
+      user = await User.create({
+        tgId,
+        name: displayName,
+        password: 'bot-created',
+
+        userId: `USER${Date.now().toString().slice(-10)}${Math.floor(
+          Math.random() * 90 + 10
+        )}`,
+
+        // ✅ Referral fields
+        sponsorId, // null hoga agar referral code nahi tha / galat tha
+        referralTreePath,
+
+        // apna referral code (unique)
+        referralId: `REF-${Math.random()
+          .toString(36)
+          .substr(2, 6)
+          .toUpperCase()}`,
+
+        // basic account defaults
+        tradePower: 100,
+        dailyROI: 6,
+        roiLots: [
+          {
+            amount: 100,
+            snapshotROI: 6,
+          },
+        ],
+
+        lastSeenAt: now,
+        createdAt: now,
+      });
+      console.log('[tg-sync] New user created for tgId=', tgId, 'userId=', user.userId);
+    } else {
+      // 👴 Purana user: sirf lastSeen update karo
+      user.lastSeenAt = now;
+      await user.save();
+      console.log('[tg-sync] Existing user updated for tgId=', tgId, 'userId=', user.userId);
+    }
+
+    // TgLink mapping same rakho jaise pehle tha
     try {
-      await TgLink.deleteMany({ $or: [{ userId: String(user.userId || user._id) }, { chatId }] });
+      await TgLink.deleteMany({
+        $or: [{ userId: String(user.userId || user._id) }, { chatId }],
+      });
       const link = await TgLink.create({
         userId: String(user.userId || user._id),
         chatId,
         createdAt: new Date(),
-        updatedAt: new Date()
+        updatedAt: new Date(),
       });
 
-      const oneTimeToken = jwt.sign({ sub: user.userId, t: 'one_time' }, process.env.JWT_SECRET, { expiresIn: '5m' });
+      const oneTimeToken = jwt.sign(
+        { sub: user.userId, t: 'one_time' },
+        process.env.JWT_SECRET,
+        { expiresIn: '5m' }
+      );
 
       return res.json({
         oneTimeToken,
         userId: user.userId,
         linked: true,
-        isNew: ((Date.now() - new Date(user.createdAt).getTime()) < 10_000)
+        isNew,
       });
     } catch (linkErr) {
-      // Defensive: if race created a conflicting doc, try to fetch existing link and proceed.
       if (linkErr && linkErr.code === 11000) {
         console.warn('TgLink create race detected, fetching existing link...');
-        const existing = await TgLink.findOne({ $or: [{ chatId }, { userId: String(user.userId || user._id) }] });
-        const oneTimeToken = jwt.sign({ sub: user.userId, t: 'one_time' }, process.env.JWT_SECRET, { expiresIn: '5m' });
+        const existing = await TgLink.findOne({
+          $or: [{ chatId }, { userId: String(user.userId || user._id) }],
+        });
+        const oneTimeToken = jwt.sign(
+          { sub: user.userId, t: 'one_time' },
+          process.env.JWT_SECRET,
+          { expiresIn: '5m' }
+        );
         return res.json({
           oneTimeToken,
           userId: user.userId,
           linked: !!existing,
-          isNew: ((Date.now() - new Date(user.createdAt).getTime()) < 10_000)
+          isNew,
         });
       }
-      console.error('internal/tg-sync link error:', linkErr && (linkErr.stack || linkErr.message || linkErr));
+      console.error(
+        'internal/tg-sync link error:',
+        linkErr && (linkErr.stack || linkErr.message || linkErr)
+      );
       return res.status(500).json({ error: 'server_error' });
     }
-
   } catch (err) {
-    console.error('internal/tg-sync error', err && (err.stack || err.message || err));
+    console.error(
+      'internal/tg-sync error',
+      err && (err.stack || err.message || err)
+    );
     return res.status(500).json({ error: 'server_error' });
   }
 });
+
 
 
 
