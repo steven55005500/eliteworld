@@ -3,11 +3,10 @@ import BottomNav from "../components/BottomNav";
 import axios from "axios";
 
 function useReferralLink(user) {
-  const code = user?.referralId || "";   // <-- ONLY REFERRAL CODE
+  const code = user?.referralId || ""; // <-- ONLY REFERRAL CODE
   const botUsername = "eliteworldtradebot";
   return `https://t.me/${botUsername}?start=${encodeURIComponent(code)}`;
 }
-
 
 export default function FriendsPage({ user }) {
   const [stats, setStats] = useState(null);
@@ -29,7 +28,9 @@ export default function FriendsPage({ user }) {
       setLoading(true);
       setError(null);
       try {
-        const resp = await axios.get(`/api/referrals/aggregate/${encodeURIComponent(userId)}`);
+        const resp = await axios.get(
+          `/api/referrals/aggregate/${encodeURIComponent(userId)}`
+        );
         if (!mounted) return;
         setStats(resp.data);
       } catch (e) {
@@ -41,7 +42,9 @@ export default function FriendsPage({ user }) {
       }
     }
     fetchStats();
-    return () => { mounted = false; };
+    return () => {
+      mounted = false;
+    };
   }, [userId]);
 
   async function handleCopy() {
@@ -59,70 +62,90 @@ export default function FriendsPage({ user }) {
     }
   }
 
- async function handleClaim() {
-  if (!stats?.claimableAmount || stats.claimableAmount <= 0) {
-    return alert("Nothing to claim.");
-  }
-  if (!userId) return alert("User not identified.");
-
-  setClaiming(true);
-  setError(null);
-  try {
-    const resp = await axios.post("/api/referrals/claim", { userId });
-
-    if (resp.data?.success) {
-      // 🔴 totalEarned ko 0 mat karo, sirf claimableAmount clear karo
-      setStats(prev =>
-        prev
-          ? {
-              ...prev,
-              claimableAmount: 0,   // sirf ye zero
-            }
-          : prev
-      );
-
-      alert(`Claim successful! Paid: $${(resp.data.paid || 0).toFixed(2)}`);
-    } else {
-      alert(resp.data?.message || "Claim failed");
+  async function handleClaim() {
+    if (!stats?.claimableAmount || stats.claimableAmount <= 0) {
+      return alert("Nothing to claim.");
     }
+    if (!userId) return alert("User not identified.");
 
-    // fresh stats ke liye refetch (optional but accha hai)
-    setTimeout(async () => {
-      try {
-        const r = await axios.get(`/api/referrals/aggregate/${encodeURIComponent(userId)}`);
-        setStats(r.data);
-      } catch (e) {}
-    }, 600);
-  } catch (e) {
-    console.error("claim error", e);
-    alert("Error claiming — try again later.");
-    setError("Claim failed. Try again.");
-  } finally {
-    setClaiming(false);
+    setClaiming(true);
+    setError(null);
+    try {
+      const resp = await axios.post("/api/referrals/claim", { userId });
+
+      if (resp.data?.success) {
+        // sirf claimableAmount ko clear kar
+        setStats((prev) =>
+          prev
+            ? {
+                ...prev,
+                claimableAmount: 0,
+              }
+            : prev
+        );
+
+        alert(
+          `Claim successful! Paid: $${(resp.data.paid || 0).toFixed(2)}`
+        );
+      } else {
+        alert(resp.data?.message || "Claim failed");
+      }
+
+      // fresh stats refetch
+      setTimeout(async () => {
+        try {
+          const r = await axios.get(
+            `/api/referrals/aggregate/${encodeURIComponent(userId)}`
+          );
+          setStats(r.data);
+        } catch (e) {}
+      }, 600);
+    } catch (e) {
+      console.error("claim error", e);
+      alert("Error claiming — try again later.");
+      setError("Claim failed. Try again.");
+    } finally {
+      setClaiming(false);
+    }
   }
-}
-
 
   const tableLevels = Array.from({ length: 10 }, (_, i) => {
-    const lvl = (stats?.levels && stats.levels[i]) || { userCount: 0, purchaseAmount: 0, reward: 0 };
+    const lvl =
+      (stats?.levels && stats.levels[i]) || {
+        userCount: 0,
+        purchaseAmount: 0,
+        reward: 0,
+      };
     return { level: i + 1, ...lvl };
   });
 
+  // yaha se UI
   return (
     <div className="min-h-screen pb-28 bg-gradient-to-b from-purple-600 to-purple-400 text-white">
       <div className="max-w-xl mx-auto px-4 py-6">
-        <h1 className="text-2xl font-bold mb-2 text-center">Referral and Earn</h1>
+        <h1 className="text-2xl font-bold mb-2 text-center">
+          Referral and Earn
+        </h1>
 
         <p className="mb-4 leading-relaxed text-sm">
-          Per Referral: Earn $10 bonus when your invitee makes their first TP purchase of 50+ TP. Plus, enjoy 1% commission on all purchases made by up to 10 levels of their referrals!
+          Per Referral: Earn $10 bonus when your invitee makes their first TP
+          purchase of 50+ TP. Plus, enjoy 1% commission on all purchases made
+          by up to 10 levels of their referrals!
         </p>
 
         <div className="mt-4 mb-6 p-4 bg-white/10 rounded-lg">
           <div className="text-sm mb-2">Your Referral Link</div>
           <div className="flex items-center justify-between bg-white/10 rounded p-3">
-            <div className="text-xs break-words mr-3 max-w-xs">{referralLink}</div>
+            <div className="text-xs break-words mr-3 max-w-xs">
+              {referralLink}
+            </div>
             <div className="flex gap-2">
-              <button onClick={handleCopy} className="px-3 py-1 bg-white/20 rounded">COPY</button>
+              <button
+                onClick={handleCopy}
+                className="px-3 py-1 bg-white/20 rounded"
+              >
+                COPY
+              </button>
               <a
                 href={referralLink}
                 target="_blank"
@@ -135,14 +158,15 @@ export default function FriendsPage({ user }) {
           </div>
         </div>
 
+        {/* ✅ Card: sirf claimableAmount upar dikh raha hai */}
         <div className="mb-6 p-4 rounded-lg bg-white/10 flex items-center justify-between">
           <div>
-            <div className="text-sm">Referral Bonus</div>
+            <div className="text-sm">Claimable Referral Bonus</div>
             <div className="text-2xl font-bold">
-              ${Number(stats?.totalEarned || 0).toFixed(2)}
+              ${Number(stats?.claimableAmount || 0).toFixed(2)}
             </div>
-            <div className="text-xs opacity-70">
-              ${Number(stats?.pending || 0).toFixed(2)} pending
+            <div className="text-xs opacity-70 mt-1">
+              Lifetime earned: ${Number(stats?.totalEarned || 0).toFixed(2)}
             </div>
           </div>
           <div>
@@ -160,7 +184,9 @@ export default function FriendsPage({ user }) {
           </div>
         </div>
 
-        {error && <div className="mb-4 text-sm text-red-200">{error}</div>}
+        {error && (
+          <div className="mb-4 text-sm text-red-200">{error}</div>
+        )}
 
         <div className="bg-white/8 rounded-lg overflow-hidden">
           <div className="grid grid-cols-4 gap-2 px-4 py-3 text-xs bg-white/6 font-semibold">
@@ -174,17 +200,26 @@ export default function FriendsPage({ user }) {
             <div className="p-6 text-center">Loading...</div>
           ) : (
             tableLevels.map((row) => (
-              <div key={row.level} className="grid grid-cols-4 gap-2 px-4 py-3 text-sm border-t border-white/6">
+              <div
+                key={row.level}
+                className="grid grid-cols-4 gap-2 px-4 py-3 text-sm border-t border-white/6"
+              >
                 <div>{row.level}</div>
                 <div>{row.userCount ?? 0}</div>
-                <div>{(row.purchaseAmount ?? 0).toLocaleString()}</div>
-                <div className="text-green-400">${(row.reward ?? 0).toFixed(2)}</div>
+                <div>
+                  {(row.purchaseAmount ?? 0).toLocaleString()}
+                </div>
+                <div className="text-green-400">
+                  ${Number(row.reward ?? 0).toFixed(2)}
+                </div>
               </div>
             ))
           )}
         </div>
 
-        <div className="mt-6 text-center text-xs opacity-80">@eliteworldtradebot</div>
+        <div className="mt-6 text-center text-xs opacity-80">
+          @eliteworldtradebot
+        </div>
       </div>
 
       <BottomNav active="friends" />
