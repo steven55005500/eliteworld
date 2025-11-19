@@ -1,13 +1,15 @@
- 
+// src/user/pages/Dashboard.jsx
 import React, { useEffect, useState, useMemo } from "react";
 import { useNavigate } from "react-router-dom";
 import api from "../../api/userAxios";
-import TopBar from "../components/TopBar";
- import BottomNav from "../components/BottomNav";
- import DashboardCard from "../components/DashboardCard";
- import ROISection from "../components/ROISection";
- 
+import { setAuthToken } from "../../context/AuthContext"; // ensure path correct
 
+import TopBar from "../components/TopBar";
+import BottomNav from "../components/BottomNav";
+import DashboardCard from "../components/DashboardCard";
+import ROISection from "../components/ROISection";
+
+/* ========= Dashboard ========= */
 export default function Dashboard() {
   const [user, setUser] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -19,21 +21,52 @@ export default function Dashboard() {
 
   const n4 = (n) => Number((Number(n) || 0).toFixed(4));
 
+  // small helper to attempt an API call and on 401 try fallback token once
+  const callWithFallback = async (fn) => {
+    try {
+      return await fn();
+    } catch (err) {
+      // only try fallback if 401
+      const status = err?.response?.status;
+      if (status === 401) {
+        const fallback = localStorage.getItem("sessionToken") || localStorage.getItem("token");
+        if (fallback) {
+          try {
+            setAuthToken(fallback);
+            return await fn();
+          } catch (err2) {
+            // second failure — clear fallback and fall through
+            localStorage.removeItem("sessionToken");
+            localStorage.removeItem("token");
+            setAuthToken(null);
+            throw err2;
+          }
+        }
+      }
+      throw err;
+    }
+  };
+
   useEffect(() => {
     const fetchAll = async () => {
       try {
+        setLoading(true);
+
+        const meFn = () => api.get("/auth/me");
+        const incomeFn = () => api.get("/income/history").catch(() => ({ data: { history: [] } }));
+
         const [meRes, incomeRes] = await Promise.all([
-          api.get("/auth/me"),
-          api.get("/income/history").catch(() => ({ data: { history: [] } })),
+          callWithFallback(meFn),
+          callWithFallback(incomeFn),
         ]);
 
-        const me = meRes.data.user || meRes.data || {};
+        const me = (meRes?.data?.user) ? meRes.data.user : (meRes?.data || {});
         setUser({
           userId: me.userId,
           name: me.name,
           tradePower: n4(me.tradePower),
-          totalEarned: n4(me.youEarn ?? me.totalEarned ?? 0), // <-- You Earned
-          dailyEarn: n4(me.dailyEarn ?? 0),                   // ROI per-day (display only)
+          totalEarned: n4(me.youEarn ?? me.totalEarned ?? 0),
+          dailyEarn: n4(me.dailyEarn ?? 0),
           lots: me.lots || [],
         });
 
@@ -47,9 +80,15 @@ export default function Dashboard() {
         setIncomeTotals({ direct: n4(direct), level: n4(level) });
       } catch (error) {
         console.error("Error fetching dashboard data:", error);
-        if (error.response?.status === 401) {
+        // If it's an auth error after retries, clear tokens and redirect to login
+        if (error?.response?.status === 401) {
+          localStorage.removeItem("sessionToken");
           localStorage.removeItem("token");
+          localStorage.removeItem("user");
+          setAuthToken(null);
           navigate("/login");
+        } else {
+          // keep user on page but show nothing
         }
       } finally {
         setLoading(false);
@@ -62,21 +101,23 @@ export default function Dashboard() {
     const amt = Number(exchangeAmount);
     if (!amt || amt <= 0) return setMessage("Enter a valid amount");
     try {
-      const res = await api.post("/trade/exchange", { amount: amt });
+      // primary call (will be retried internally if 401)
+      const res = await callWithFallback(() => api.post("/trade/exchange", { amount: amt }));
+
       const newTP = n4(res.data.tradePower ?? user?.tradePower ?? 0);
       const newEarned = n4(res.data.balance ?? res.data.totalEarned ?? 0);
 
       setUser((prev) => ({
         ...prev,
         tradePower: newTP,
-        totalEarned: newEarned, // <-- stays the single source of truth
+        totalEarned: newEarned,
       }));
       setMessage(res.data.message || "Exchanged successfully");
       setExchangeAmount("");
 
-      // optional re-sync
+      // optional: re-sync main snapshot (use callWithFallback)
       try {
-        const meRes = await api.get("/auth/me");
+        const meRes = await callWithFallback(() => api.get("/auth/me"));
         const me = meRes.data.user || meRes.data || {};
         setUser((prev) => ({
           ...prev,
@@ -85,9 +126,19 @@ export default function Dashboard() {
           dailyEarn: n4(me.dailyEarn ?? prev.dailyEarn ?? 0),
           lots: me.lots || prev.lots,
         }));
-      } catch {}
+      } catch (e) {
+        // ignore re-sync failures silently
+      }
     } catch (error) {
       console.error("Exchange failed:", error);
+      // if still 401 after fallback, redirect to login
+      if (error?.response?.status === 401) {
+        localStorage.removeItem("sessionToken");
+        localStorage.removeItem("token");
+        setAuthToken(null);
+        navigate("/login");
+        return;
+      }
       setMessage(error.response?.data?.message || "Exchange failed");
     }
   };
@@ -100,26 +151,29 @@ export default function Dashboard() {
     );
   }
 
-  const totalEarned = n4(user?.totalEarned || 0); // <-- “You Earned” = ALL credits
+  // if user is null after load, push to login (safe-guard)
+  if (!user) {
+    navigate("/login");
+    return null;
+  }
+
+  const totalEarned = n4(user?.totalEarned || 0);
   const tradePower = n4(user?.tradePower || 0);
   const dailyEarn = n4(user?.dailyEarn || 0);
 
   return (
     <div className="min-h-screen bg-gradient-to-b from-blue-50 to-white pb-20">
-      {/* Top bar now shows main “You Earned” + optional breakdown */}
-    <TopBar
-  earnedTotal={totalEarned}        // <-- backend total (ROI + Direct + Level already added there)
-  dailyEarn={dailyEarn}            // optional info
-  directIncome={incomeTotals.direct}
-  levelIncome={incomeTotals.level}
-/>
-
+      <TopBar
+        earnedTotal={totalEarned}
+        dailyEarn={dailyEarn}
+        directIncome={incomeTotals.direct}
+        levelIncome={incomeTotals.level}
+      />
 
       <div className="p-4 space-y-6">
-        {/* TP card, and show You Earned as the balance to exchange */}
         <DashboardCard
           tradePower={tradePower}
-          roiBalance={totalEarned}           // <-- use totalEarned here
+          roiBalance={totalEarned}
           setExchangeAmount={setExchangeAmount}
           handleExchange={handleExchange}
           message={message}
@@ -152,13 +206,12 @@ export default function Dashboard() {
           </div>
         </div>
 
-
         {activeTab === "trading" ? (
           <TradingStatusPanel />
         ) : (
           <MyTradePowerPanel
             tradePower={tradePower}
-            roiBalance={totalEarned}          // <-- same “You Earned” pool
+            roiBalance={totalEarned}
             setExchangeAmount={setExchangeAmount}
             handleExchange={handleExchange}
             message={message}
@@ -170,11 +223,6 @@ export default function Dashboard() {
     </div>
   );
 }
-
-
-/* ===== Panels (inline components) ===== */
-
- 
  
  
 function TradingStatusPanel() {
