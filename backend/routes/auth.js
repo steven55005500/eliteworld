@@ -1,3 +1,4 @@
+// backend/routes/auth.js
 const express = require("express");
 const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
@@ -12,6 +13,9 @@ const isProd = process.env.NODE_ENV === "production";
 if (!process.env.JWT_SECRET)  console.warn("⚠️ JWT_SECRET is not set.");
 if (!process.env.REFRESH_SECRET) console.warn("⚠️ REFRESH_SECRET is not set.");
 
+/**
+ * Helpers
+ */
 function signAccess(user) {
   return jwt.sign(
     { userId: user.userId, id: user._id },
@@ -36,8 +40,14 @@ function setRefreshCookie(res, token) {
     maxAge: 7 * 24 * 60 * 60 * 1000,
   };
 
+  // Optional: allow overriding cookie domain for cross-subdomain setups
+  if (process.env.COOKIE_DOMAIN) {
+    cookieOpts.domain = process.env.COOKIE_DOMAIN;
+  }
+
   res.cookie("refresh_token", token, cookieOpts);
-  console.log("setRefreshCookie: sent refresh_token cookie (secure=%s, path=/)", isProd);
+  console.log("setRefreshCookie: sent refresh_token cookie (secure=%s, domain=%s, path=%s)",
+    isProd, process.env.COOKIE_DOMAIN || "(none)", cookieOpts.path);
 }
 
 /* -------------------- REGISTER -------------------- */
@@ -68,8 +78,8 @@ router.post("/register", async (req, res) => {
       if (!exists) { userId = id; break; }
     }
 
-    // Optional: increase salt rounds to 12 for slightly stronger hashing (trade-off: CPU)
-    const hashedPassword = await bcrypt.hash(password, 10);
+    // Use 12 salt rounds (stronger) — change to 10 if CPU / performance is a concern
+    const hashedPassword = await bcrypt.hash(password, 12);
 
     let referralId;
     while (true) {
@@ -109,15 +119,17 @@ router.post("/login", async (req, res) => {
     }
 
     const user = await User.findOne({ userId });
-    if (!user) return res.status(400).json({ message: "User not found" });
+    if (!user) return res.status(404).json({ message: "User not found" });
 
     const isMatch = await bcrypt.compare(password, user.password);
-    if (!isMatch) return res.status(400).json({ message: "Invalid password" });
+    if (!isMatch) return res.status(401).json({ message: "Invalid password" });
 
     if (!process.env.JWT_SECRET || !process.env.REFRESH_SECRET) {
+      console.error("Login: JWT_SECRET or REFRESH_SECRET missing in env");
       return res.status(500).json({ message: "Server misconfiguration: JWT/REFRESH secret missing" });
     }
 
+    // Update derived fields
     user.dailyROI = getROI(user.tradePower || 0);
     await user.save();
 
@@ -125,11 +137,13 @@ router.post("/login", async (req, res) => {
     const refreshToken = signRefresh(user);
     setRefreshCookie(res, refreshToken);
 
+    // Return both accessToken and token for widest frontend compatibility
     return res.json({
       success: true,
       message: "Login successful",
       user: { name: user.name, email: user.email, userId: user.userId },
       accessToken,
+      token: accessToken
     });
   } catch (err) {
     console.error("Login error:", err);
@@ -154,7 +168,7 @@ router.post("/refresh", async (req, res) => {
     const user = await User.findOne({ userId: payload.userId }, { _id: 1, userId: 1, role: 1, name: 1 });
     if (!user) return res.status(401).json({ code: "REFRESH_INVALID", message: "User not found" });
 
-    // optional rotation
+    // rotate refresh token
     const newRefresh = signRefresh(user);
     setRefreshCookie(res, newRefresh);
 
@@ -169,12 +183,15 @@ router.post("/refresh", async (req, res) => {
 /* -------------------- LOGOUT -------------------- */
 router.post("/logout", (req, res) => {
   // Clear cookie at the same path and with same properties used when setting it.
-  res.clearCookie("refresh_token", {
+  const clearOpts = {
     path: "/",
     httpOnly: true,
     secure: isProd,
     sameSite: isProd ? "none" : "lax",
-  });
+  };
+  if (process.env.COOKIE_DOMAIN) clearOpts.domain = process.env.COOKIE_DOMAIN;
+
+  res.clearCookie("refresh_token", clearOpts);
   res.json({ ok: true });
 });
 

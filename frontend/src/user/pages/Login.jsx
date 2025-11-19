@@ -61,14 +61,17 @@ const Login = () => {
       // backend may return token in `accessToken`, `token`, or `access_token`
       const token = data?.accessToken || data?.token || data?.access_token;
 
-      if (token) {
-        // token-based flow (fallback or normal)
-        try { localStorage.setItem("sessionToken", token); } catch(e) {}
-        setAuthToken(token);
-        if (data?.user) localStorage.setItem("user", JSON.stringify(data.user));
-        navigate("/dashboard");
-        return;
-      }
+   if (token) {
+  localStorage.setItem("sessionToken", token);
+  setAuthToken(token);
+  try {
+    const me = await api.get('/auth/me');
+    if (me?.data?.user) localStorage.setItem('user', JSON.stringify(me.data.user));
+  } catch(e) { /* ignore */ }
+  navigate('/dashboard');
+  return;
+}
+
 
       // if success true or 200 but no token -> maybe cookie-based flow
       if (data?.success === true || res.status === 200) {
