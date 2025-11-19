@@ -326,13 +326,13 @@ bot.on("message", async (msg) => {
       history.unshift({ role: "system", content: "You are a helpful assistant of EliteWorld." });
     }
 
-    const response = await limiter.schedule(() =>
-      openai.chat.completions.create({
-        model: "gpt-4o-mini",
-        messages: history,
-        max_tokens: 800,
-      })
-    );
+    // const response = await limiter.schedule(() =>
+    //   openai.chat.completions.create({
+    //     model: "gpt-4o-mini",
+    //     messages: history,
+    //     max_tokens: 800,
+    //   })
+    // );
 
     const reply = response?.choices?.[0]?.message?.content?.trim();
     if (!reply) return bot.sendMessage(chatId, "⚠ AI returned no response.");
