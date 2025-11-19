@@ -264,9 +264,18 @@ app.post("/internal/tg-sync", async (req, res) => {
 
     // 👇 Agar referral code aaya hai to sponsor dhundo
     if (usedReferralCode) {
-      const sponsor = await User.findOne({ referralId: usedReferralCode });
+      let sponsor = null;
+
+      // Pehle referralId se try karo (REF-XXXX)
+      sponsor = await User.findOne({ referralId: usedReferralCode });
+
+      // Agar na mile, to userId se try karo (USERXXXX)
+      if (!sponsor) {
+        sponsor = await User.findOne({ userId: usedReferralCode });
+      }
+
       if (sponsor) {
-        sponsorId = sponsor.userId; // ya sponsor._id bhi rakh sakte the, tumne userId choose kiya hai
+        sponsorId = sponsor.userId; // tum userId hi use kar rahe ho
         referralTreePath = [
           ...(sponsor.referralTreePath || []),
           sponsor.userId,
