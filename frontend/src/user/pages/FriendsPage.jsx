@@ -59,36 +59,49 @@ export default function FriendsPage({ user }) {
     }
   }
 
-  async function handleClaim() {
-    if (!stats?.claimableAmount || stats.claimableAmount <= 0) {
-      return alert("Nothing to claim.");
-    }
-    if (!userId) return alert("User not identified.");
-
-    setClaiming(true);
-    setError(null);
-    try {
-      const resp = await axios.post("/api/referrals/claim", { userId });
-      if (resp.data?.success) {
-        setStats(prev => prev ? { ...prev, totalEarned: 0, claimableAmount: 0 } : prev);
-        alert(`Claim successful! Paid: $${(resp.data.paid || 0).toFixed(2)}`);
-      } else {
-        alert(resp.data?.message || "Claim failed");
-      }
-      setTimeout(async () => {
-        try {
-          const r = await axios.get(`/api/referrals/aggregate/${encodeURIComponent(userId)}`);
-          setStats(r.data);
-        } catch (e) {}
-      }, 600);
-    } catch (e) {
-      console.error("claim error", e);
-      alert("Error claiming — try again later.");
-      setError("Claim failed. Try again.");
-    } finally {
-      setClaiming(false);
-    }
+ async function handleClaim() {
+  if (!stats?.claimableAmount || stats.claimableAmount <= 0) {
+    return alert("Nothing to claim.");
   }
+  if (!userId) return alert("User not identified.");
+
+  setClaiming(true);
+  setError(null);
+  try {
+    const resp = await axios.post("/api/referrals/claim", { userId });
+
+    if (resp.data?.success) {
+      // 🔴 totalEarned ko 0 mat karo, sirf claimableAmount clear karo
+      setStats(prev =>
+        prev
+          ? {
+              ...prev,
+              claimableAmount: 0,   // sirf ye zero
+            }
+          : prev
+      );
+
+      alert(`Claim successful! Paid: $${(resp.data.paid || 0).toFixed(2)}`);
+    } else {
+      alert(resp.data?.message || "Claim failed");
+    }
+
+    // fresh stats ke liye refetch (optional but accha hai)
+    setTimeout(async () => {
+      try {
+        const r = await axios.get(`/api/referrals/aggregate/${encodeURIComponent(userId)}`);
+        setStats(r.data);
+      } catch (e) {}
+    }, 600);
+  } catch (e) {
+    console.error("claim error", e);
+    alert("Error claiming — try again later.");
+    setError("Claim failed. Try again.");
+  } finally {
+    setClaiming(false);
+  }
+}
+
 
   const tableLevels = Array.from({ length: 10 }, (_, i) => {
     const lvl = (stats?.levels && stats.levels[i]) || { userCount: 0, purchaseAmount: 0, reward: 0 };
