@@ -96,11 +96,17 @@ router.post("/register", async (req, res) => {
       referralId,
     });
 
-    return res.json({
-      success: true,
-      message: "Registration successful",
-      user: { userId: user.userId, name: user.name, email: user.email },
-    });
+ return res.json({
+  success: true,
+  message: "Registration successful",
+  user: {
+    userId: user.userId,
+    name: user.name,
+    email: user.email,
+    referralId: user.referralId,       // 👈 yaha bhi
+  },
+});
+
   } catch (err) {
     console.error("Register error:", err);
     if (err && err.code === 11000) {
@@ -139,12 +145,18 @@ router.post("/login", async (req, res) => {
 
     // Return both accessToken and token for widest frontend compatibility
     return res.json({
-      success: true,
-      message: "Login successful",
-      user: { name: user.name, email: user.email, userId: user.userId },
-      accessToken,
-      token: accessToken
-    });
+  success: true,
+  message: "Login successful",
+  user: {
+    name: user.name,
+    email: user.email,
+    userId: user.userId,
+    referralId: user.referralId,      // 👈 yaha add
+  },
+  accessToken,
+  token: accessToken,
+});
+
   } catch (err) {
     console.error("Login error:", err);
     return res.status(500).json({ message: "Server error" });
@@ -209,31 +221,34 @@ router.get("/me", auth, async (req, res) => {
     const dailyEarn = Number(((tradePower * dailyROI) / 100).toFixed(4));
 
     return res.json({
-      user: {
-        userId: user.userId,
-        name: user.name,
-        tradePower,
-        totalEarned,
-        youEarn: totalEarned,
-        dailyEarn,
-        dailyROI,
-        roiDaysUsed: user.roiDaysCount || 0,
-        roiDaysLeft: Math.max(0, (user.maxROIDays ?? 20) - (user.roiDaysCount ?? 0)),
-        roiDaysMax: user.maxROIDays ?? 20,
-        lastSettlement: user.lastSettlement || null,
-        lastROISettledOn: user.lastSettlement || null,
-        lots: (user.roiLots || []).map(l => ({
-          id: String(l._id || ""),
-          amount: Number((l.amount || 0).toFixed(4)),
-          roi: Number(l.snapshotROI || 0),
-          daysUsed: Number(l.daysCredited || 0),
-          daysLeft: Math.max(0, (l.maxDays || 20) - (l.daysCredited || 0)),
-          startedAt: l.startedAt,
-          lastSettled: l.lastSettled,
-          closed: !!l.closed,
-        })),
-      },
-    });
+  user: {
+    userId: user.userId,
+    name: user.name,
+    referralId: user.referralId,     // 👈 yaha add
+
+    tradePower,
+    totalEarned,
+    youEarn: totalEarned,
+    dailyEarn,
+    dailyROI,
+    roiDaysUsed: user.roiDaysCount || 0,
+    roiDaysLeft: Math.max(0, (user.maxROIDays ?? 20) - (user.roiDaysCount ?? 0)),
+    roiDaysMax: user.maxROIDays ?? 20,
+    lastSettlement: user.lastSettlement || null,
+    lastROISettledOn: user.lastSettlement || null,
+    lots: (user.roiLots || []).map(l => ({
+      id: String(l._id || ""),
+      amount: Number((l.amount || 0).toFixed(4)),
+      roi: Number(l.snapshotROI || 0),
+      daysUsed: Number(l.daysCredited || 0),
+      daysLeft: Math.max(0, (l.maxDays || 20) - (l.daysCredited || 0)),
+      startedAt: l.startedAt,
+      lastSettled: l.lastSettled,
+      closed: !!l.closed,
+    })),
+  },
+});
+
   } catch (e) {
     console.error("Auth /me error:", e);
     return res.status(500).json({ message: "Server error" });
