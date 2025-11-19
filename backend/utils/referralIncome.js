@@ -11,25 +11,29 @@ const LEVEL_PERCENTS = Array(10).fill(0.01); // Level1..Level10 = 1% each
 /**
  * One-time direct bonus:
  * - Pay $10 to immediate sponsor if (first-ever deposit) && (amount >= $50)
- * - Returns true if paid, else false
+ * - Returns true if entry created, else false
  */
 async function payDirectBonusIfEligible(depositorUser, depositAmount, { priorDeposits }) {
-  if (priorDeposits > 0) return false;     // only first-ever deposit qualifies
-  if (depositAmount < 50) return false;    // must be >= $50
+  // only first-ever deposit qualifies
+  if (priorDeposits > 0) return false;
+  if (depositAmount < 50) return false;
+
   const sponsorId = depositorUser.sponsorId;
   if (!sponsorId) return false;
 
   const sponsor = await User.findOne({ userId: sponsorId });
   if (!sponsor) return false;
 
-  sponsor.totalEarned = r4((sponsor.totalEarned || 0) + DIRECT_BONUS);
-  await sponsor.save();
+  const bonus = DIRECT_BONUS;
 
+  // ❌ Pehle yaha sponsor.totalEarned += DIRECT_BONUS hota tha
+  // Ab sirf IncomeHistory me record karna hai
   await IncomeHistory.create({
     userId: sponsor.userId,
     fromUserId: depositorUser.userId,
     type: "Direct",
-    amount: DIRECT_BONUS,
+    amount: bonus,
+    purchaseAmount: depositAmount, // optional, stats ke liye
     status: "Credited",
   });
 
@@ -53,7 +57,7 @@ async function payLevelIncome(depositorUser, depositAmount, { skipLevel1OnThisDe
     // 🔒 skip Level-1 on this deposit if directed
     if (skipLevel1OnThisDeposit && levelNumber === 1) {
       const s = await User.findOne({ userId: currentSponsorId });
-      currentSponsorId = s?.sponsorId; // move up chain even if skipped
+      currentSponsorId = s?.sponsorId; // chain me upar jao even if skipped
       continue;
     }
 
@@ -64,14 +68,14 @@ async function payLevelIncome(depositorUser, depositAmount, { skipLevel1OnThisDe
     const bonus = r4(eligibleAmount * percent);
 
     if (bonus > 0) {
-      sponsor.totalEarned = r4((sponsor.totalEarned || 0) + bonus);
-      await sponsor.save();
-
+      // ❌ Pehle yaha sponsor.totalEarned += bonus hota tha
+      // Ab sirf IncomeHistory me entry create karni hai
       await IncomeHistory.create({
         userId: sponsor.userId,
         fromUserId: depositorUser.userId,
         type: `Level ${levelNumber}`,
         amount: bonus,
+        purchaseAmount: eligibleAmount, // optional
         status: "Credited",
       });
     }
@@ -82,7 +86,7 @@ async function payLevelIncome(depositorUser, depositAmount, { skipLevel1OnThisDe
 
 /**
  * Orchestrator for a deposit:
- * - First try Direct (returns if paid)
+ * - First try Direct (returns if entry created)
  * - Then Level income, skipping Level-1 if Direct was paid on this deposit
  */
 async function payReferralOnDeposit(depositorUser, depositAmount, { priorDeposits }) {
