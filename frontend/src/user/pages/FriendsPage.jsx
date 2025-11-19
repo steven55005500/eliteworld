@@ -3,11 +3,11 @@ import BottomNav from "../components/BottomNav";
 import axios from "axios";
 
 function useReferralLink(user) {
-  const code = user?.referralId || user?.userId || user?.id || "";
-  const botUsername = "eliteworldtradebot"; // <-- YOUR BOT username (without @)
-  // Telegram start deep link (keeps AiEarn style but points to your bot)
+  const code = user?.referralId || "";   // <-- ONLY REFERRAL CODE
+  const botUsername = "eliteworldtradebot";
   return `https://t.me/${botUsername}?start=${encodeURIComponent(code)}`;
 }
+
 
 export default function FriendsPage({ user }) {
   const [stats, setStats] = useState(null);
