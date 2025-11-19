@@ -2,16 +2,19 @@
 const express = require("express");
 const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
+const crypto = require("crypto");
 const router = express.Router();
 const User = require("../models/User");
+const TgLink = require("../models/TgLink"); // 👈 NEW: to map telegram chat -> user
 const auth = require("../middleware/auth");
 
 const { getROI, settleUserLots } = require("../utils/roiLots");
 
 const isProd = process.env.NODE_ENV === "production";
 
-if (!process.env.JWT_SECRET)  console.warn("⚠️ JWT_SECRET is not set.");
+if (!process.env.JWT_SECRET) console.warn("⚠️ JWT_SECRET is not set.");
 if (!process.env.REFRESH_SECRET) console.warn("⚠️ REFRESH_SECRET is not set.");
+if (!process.env.TELEGRAM_TOKEN) console.warn("⚠️ TELEGRAM_TOKEN is not set (required for Telegram WebApp login).");
 
 /**
  * Helpers
@@ -46,8 +49,12 @@ function setRefreshCookie(res, token) {
   }
 
   res.cookie("refresh_token", token, cookieOpts);
-  console.log("setRefreshCookie: sent refresh_token cookie (secure=%s, domain=%s, path=%s)",
-    isProd, process.env.COOKIE_DOMAIN || "(none)", cookieOpts.path);
+  console.log(
+    "setRefreshCookie: sent refresh_token cookie (secure=%s, domain=%s, path=%s)",
+    isProd,
+    process.env.COOKIE_DOMAIN || "(none)",
+    cookieOpts.path
+  );
 }
 
 /* -------------------- REGISTER -------------------- */
@@ -96,16 +103,16 @@ router.post("/register", async (req, res) => {
       referralId,
     });
 
- return res.json({
-  success: true,
-  message: "Registration successful",
-  user: {
-    userId: user.userId,
-    name: user.name,
-    email: user.email,
-    referralId: user.referralId,       // 👈 yaha bhi
-  },
-});
+    return res.json({
+      success: true,
+      message: "Registration successful",
+      user: {
+        userId: user.userId,
+        name: user.name,
+        email: user.email,
+        referralId: user.referralId,
+      },
+    });
 
   } catch (err) {
     console.error("Register error:", err);
@@ -145,17 +152,17 @@ router.post("/login", async (req, res) => {
 
     // Return both accessToken and token for widest frontend compatibility
     return res.json({
-  success: true,
-  message: "Login successful",
-  user: {
-    name: user.name,
-    email: user.email,
-    userId: user.userId,
-    referralId: user.referralId,      // 👈 yaha add
-  },
-  accessToken,
-  token: accessToken,
-});
+      success: true,
+      message: "Login successful",
+      user: {
+        name: user.name,
+        email: user.email,
+        userId: user.userId,
+        referralId: user.referralId,
+      },
+      accessToken,
+      token: accessToken,
+    });
 
   } catch (err) {
     console.error("Login error:", err);
@@ -177,7 +184,10 @@ router.post("/refresh", async (req, res) => {
       return res.status(401).json({ code, message: "Refresh failed" });
     }
 
-    const user = await User.findOne({ userId: payload.userId }, { _id: 1, userId: 1, role: 1, name: 1 });
+    const user = await User.findOne(
+      { userId: payload.userId },
+      { _id: 1, userId: 1, role: 1, name: 1 }
+    );
     if (!user) return res.status(401).json({ code: "REFRESH_INVALID", message: "User not found" });
 
     // rotate refresh token
@@ -221,37 +231,176 @@ router.get("/me", auth, async (req, res) => {
     const dailyEarn = Number(((tradePower * dailyROI) / 100).toFixed(4));
 
     return res.json({
-  user: {
-    userId: user.userId,
-    name: user.name,
-    referralId: user.referralId,     // 👈 yaha add
-
-    tradePower,
-    totalEarned,
-    youEarn: totalEarned,
-    dailyEarn,
-    dailyROI,
-    roiDaysUsed: user.roiDaysCount || 0,
-    roiDaysLeft: Math.max(0, (user.maxROIDays ?? 20) - (user.roiDaysCount ?? 0)),
-    roiDaysMax: user.maxROIDays ?? 20,
-    lastSettlement: user.lastSettlement || null,
-    lastROISettledOn: user.lastSettlement || null,
-    lots: (user.roiLots || []).map(l => ({
-      id: String(l._id || ""),
-      amount: Number((l.amount || 0).toFixed(4)),
-      roi: Number(l.snapshotROI || 0),
-      daysUsed: Number(l.daysCredited || 0),
-      daysLeft: Math.max(0, (l.maxDays || 20) - (l.daysCredited || 0)),
-      startedAt: l.startedAt,
-      lastSettled: l.lastSettled,
-      closed: !!l.closed,
-    })),
-  },
-});
-
+      user: {
+        userId: user.userId,
+        name: user.name,
+        referralId: user.referralId,
+        tradePower,
+        totalEarned,
+        youEarn: totalEarned,
+        dailyEarn,
+        dailyROI,
+        roiDaysUsed: user.roiDaysCount || 0,
+        roiDaysLeft: Math.max(
+          0,
+          (user.maxROIDays ?? 20) - (user.roiDaysCount ?? 0)
+        ),
+        roiDaysMax: user.maxROIDays ?? 20,
+        lastSettlement: user.lastSettlement || null,
+        lastROISettledOn: user.lastSettlement || null,
+        lots: (user.roiLots || []).map((l) => ({
+          id: String(l._id || ""),
+          amount: Number((l.amount || 0).toFixed(4)),
+          roi: Number(l.snapshotROI || 0),
+          daysUsed: Number(l.daysCredited || 0),
+          daysLeft: Math.max(0, (l.maxDays || 20) - (l.daysCredited || 0)),
+          startedAt: l.startedAt,
+          lastSettled: l.lastSettled,
+          closed: !!l.closed,
+        })),
+      },
+    });
   } catch (e) {
     console.error("Auth /me error:", e);
     return res.status(500).json({ message: "Server error" });
+  }
+});
+
+/* -------------------- TELEGRAM WEBAPP LOGIN (for /tg.html without token) -------------------- */
+
+// Verify Telegram WebApp initData (from official docs)
+function verifyTelegramInitData(initData) {
+  const botToken = process.env.TELEGRAM_TOKEN;
+  if (!botToken) {
+    console.error("verifyTelegramInitData: TELEGRAM_TOKEN missing");
+    return null;
+  }
+
+  const urlParams = new URLSearchParams(initData);
+  const hash = urlParams.get("hash");
+  if (!hash) return null;
+
+  urlParams.delete("hash");
+
+  const dataCheckString = Array.from(urlParams.entries())
+    .map(([key, value]) => `${key}=${value}`)
+    .sort()
+    .join("\n");
+
+  const secretKey = crypto
+    .createHmac("sha256", "WebAppData")
+    .update(botToken)
+    .digest();
+
+  const computedHash = crypto
+    .createHmac("sha256", secretKey)
+    .update(dataCheckString)
+    .digest("hex");
+
+  if (computedHash !== hash) {
+    console.warn("verifyTelegramInitData: hash mismatch");
+    return null;
+  }
+
+  return Object.fromEntries(urlParams.entries());
+}
+
+/**
+ * POST /auth/telegram-webapp-login
+ * Body: { initData: string }
+ *
+ * Used by public/tg.html when:
+ *  - URL me token nahi hai
+ *  - But inside Telegram WebApp context (menu button / official mini app)
+ *
+ * Flow:
+ *  - verify Telegram signature
+ *  - parsed.user.id se TgLink me chatId match karo
+ *  - userId se User fetch, JWT + refresh cookie generate
+ */
+router.post("/telegram-webapp-login", async (req, res) => {
+  try {
+    const { initData } = req.body || {};
+    if (!initData) {
+      return res
+        .status(400)
+        .json({ success: false, message: "initData missing" });
+    }
+
+    const parsed = verifyTelegramInitData(initData);
+    if (!parsed) {
+      return res
+        .status(401)
+        .json({ success: false, message: "Invalid Telegram signature" });
+    }
+
+    let tgUser = {};
+    try {
+      tgUser = parsed.user ? JSON.parse(parsed.user) : {};
+    } catch (e) {
+      console.warn("telegram-webapp-login: failed to parse user JSON", e);
+      tgUser = {};
+    }
+
+    if (!tgUser.id) {
+      return res
+        .status(400)
+        .json({ success: false, message: "No Telegram user id" });
+    }
+
+    // chatId for private chat == user id, aur ham TgLink me chatId store kar rahe hain
+    const chatIdStr = String(tgUser.id);
+    const link = await TgLink.findOne({ chatId: chatIdStr });
+    if (!link) {
+      return res.status(403).json({
+        success: false,
+        message:
+          "No EliteWorld account linked. Please link using /auth CODE in the bot.",
+      });
+    }
+
+    const user = await User.findOne({ userId: link.userId });
+    if (!user) {
+      return res.status(404).json({
+        success: false,
+        message: "Linked EliteWorld user not found.",
+      });
+    }
+
+    if (!process.env.JWT_SECRET || !process.env.REFRESH_SECRET) {
+      console.error(
+        "telegram-webapp-login: JWT_SECRET or REFRESH_SECRET missing"
+      );
+      return res
+        .status(500)
+        .json({ success: false, message: "Server misconfiguration" });
+    }
+
+    // Optional: update ROI fields same as login
+    user.dailyROI = getROI(user.tradePower || 0);
+    await user.save();
+
+    const accessToken = signAccess(user);
+    const refreshToken = signRefresh(user);
+    setRefreshCookie(res, refreshToken);
+
+    return res.json({
+      success: true,
+      message: "Telegram WebApp login successful",
+      user: {
+        name: user.name,
+        email: user.email,
+        userId: user.userId,
+        referralId: user.referralId,
+      },
+      accessToken,
+      token: accessToken,
+    });
+  } catch (e) {
+    console.error("telegram-webapp-login error:", e);
+    return res
+      .status(500)
+      .json({ success: false, message: "Server error" });
   }
 });
 
