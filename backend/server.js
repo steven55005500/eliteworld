@@ -175,6 +175,45 @@ try {
   app.get("/api/admin/ping", (req, res) => res.json({ ok: true }));
 }
 
+
+
+// -------------------- Auth helpers reused for Telegram consume-token --------------------
+const isProd = process.env.NODE_ENV === "production";
+
+function signAccess(user) {
+  if (!process.env.JWT_SECRET) {
+    throw new Error("JWT_SECRET missing in env");
+  }
+  return jwt.sign(
+    { userId: user.userId, id: user._id },
+    process.env.JWT_SECRET,
+    { expiresIn: "15m" }
+  );
+}
+
+function signRefresh(user) {
+  if (!process.env.REFRESH_SECRET) {
+    throw new Error("REFRESH_SECRET missing in env");
+  }
+  return jwt.sign(
+    { userId: user.userId },
+    process.env.REFRESH_SECRET,
+    { expiresIn: "7d" }
+  );
+}
+
+function setRefreshCookie(res, token) {
+  const cookieOpts = {
+    httpOnly: true,
+    secure: isProd,
+    sameSite: isProd ? "none" : "lax",
+    path: "/",
+    maxAge: 7 * 24 * 60 * 60 * 1000,
+  };
+  res.cookie("refresh_token", token, cookieOpts);
+  console.log("setRefreshCookie(/auth/consume-token): refresh_token cookie set, secure=%s", isProd);
+}
+
 /* -------------------- Telegram integration endpoints -------------------- */
 
 /**
@@ -276,53 +315,69 @@ app.post('/internal/tg-sync', async (req, res) => {
  * The frontend (web app) will POST the oneTimeToken here to create a session (or link).
  */
 // Consume one-time token and set HttpOnly session cookie
-app.post('/auth/consume-token', async (req, res) => {
+// Consume one-time token and set HttpOnly session cookie
+/**
+ * Consume one-time token (issued by /internal/tg-sync) and return session token for frontend.
+ * - Verifies oneTimeToken (JWT_SECRET)
+ * - Finds user
+ * - Creates refresh token (REFRESH_SECRET) + cookie "refresh_token"
+ * - Creates access token (JWT_SECRET) and returns as "token" in JSON
+ */
+app.post("/auth/consume-token", async (req, res) => {
   try {
     const { token } = req.body;
-    if (!token) return res.status(400).json({ error: 'missing token' });
+    if (!token) {
+      return res.status(400).json({ error: "missing token" });
+    }
 
-    if (!process.env.JWT_SECRET) {
-      console.error('/auth/consume-token: JWT_SECRET missing in env');
-      return res.status(500).json({ error: 'server_misconfig' });
+    if (!process.env.JWT_SECRET || !process.env.REFRESH_SECRET) {
+      console.error("/auth/consume-token: JWT_SECRET or REFRESH_SECRET missing in env");
+      return res.status(500).json({ error: "server_misconfig" });
     }
 
     let payload;
     try {
       payload = jwt.verify(token, process.env.JWT_SECRET);
     } catch (e) {
-      console.warn('/auth/consume-token: invalid/expired token', e && e.message);
-      return res.status(401).json({ error: 'invalid_or_expired' });
+      console.warn("/auth/consume-token: invalid/expired token", e && e.message);
+      return res.status(401).json({ error: "invalid_or_expired" });
     }
 
-    if (payload.t !== 'one_time') {
-      return res.status(400).json({ error: 'invalid_token_type' });
+    if (payload.t !== "one_time") {
+      return res.status(400).json({ error: "invalid_token_type" });
     }
 
+    // payload.sub me userId dala tha /internal/tg-sync me
     const user = await User.findOne({ userId: payload.sub });
-    if (!user) return res.status(404).json({ error: 'user_not_found' });
+    if (!user) {
+      return res.status(404).json({ error: "user_not_found" });
+    }
 
-    // Create a session token (or follow your existing session scheme)
-    const sessionToken = jwt.sign({ sub: user.userId }, process.env.JWT_SECRET, { expiresIn: '7d' });
+    // 1) REFRESH token (cookie ke liye) — /api/auth/refresh isi ko verify karega
+    const refreshToken = signRefresh(user);
+    setRefreshCookie(res, refreshToken);
 
-    // Set HttpOnly cookie for the session (so frontend doesn't need to manage token)
-    const isProd = process.env.NODE_ENV === 'production';
-    res.cookie('refresh_token', sessionToken, {
-      httpOnly: true,
-      secure: isProd,
-      sameSite: isProd ? 'none' : 'lax',
-      path: '/',
-      maxAge: 7 * 24 * 60 * 60 * 1000
-    });
+    // 2) ACCESS token (fallback ke liye) — frontend Authorization header me use kar sakta hai
+    const accessToken = signAccess(user);
+
+    console.log("/auth/consume-token: issued tokens for", user.userId);
 
     return res.json({
       success: true,
-      user: { id: user.userId, name: user.name, tgId: user.tgId || null }
+      token: accessToken, // ⚠️ important: tg.html isko sessionToken ki tarah store karega
+      user: {
+        id: user.userId,
+        name: user.name,
+        tgId: user.tgId || null,
+      },
     });
   } catch (err) {
-    console.error('/auth/consume-token error', err && (err.stack || err.message || err));
-    return res.status(500).json({ error: 'server_error' });
+    console.error("/auth/consume-token error", err && (err.stack || err.message || err));
+    return res.status(500).json({ error: "server_error" });
   }
 });
+
+
 
 
 /**

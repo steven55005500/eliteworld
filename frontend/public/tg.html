@@ -68,13 +68,13 @@
           // backend may either set HttpOnly cookie (preferred) and return success, or return token in JSON for fallback.
           const data = await resp.json().catch(()=>({}));
 
-          if (data && data.success) {
-            // cookie should be set by backend; continue to app
-            setStatus('Welcome ' + (data.user?.name || '') + ' — opening app…');
-            // redirect inside webapp to your SPA entry (change if needed)
-            setTimeout(() => { window.location.replace('/dashboard'); }, 600);
-            return;
-          }
+          if (data && data.token) {
+  try { localStorage.setItem('sessionToken', data.token); } catch(e) { console.warn('localStorage set failed', e); }
+  setStatus('Welcome ' + (data.user?.name || '') + ' — opening app…');
+  setTimeout(() => { window.location.replace('/dashboard'); }, 400);
+  return;
+}
+
 
           // fallback: backend may return { token: '<sessionToken>', user: {...} }
           if (data && data.token) {
