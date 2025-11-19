@@ -66,23 +66,30 @@
           }
 
           // backend may either set HttpOnly cookie (preferred) and return success, or return token in JSON for fallback.
-          const data = await resp.json().catch(()=>({}));
+const data = await resp.json().catch(() => ({}));
 
-          if (data && data.token) {
-  try { localStorage.setItem('sessionToken', data.token); } catch(e) { console.warn('localStorage set failed', e); }
+// primary happy path
+if (data && (data.success || data.ok)) {
+  if (data.token) {
+    try { localStorage.setItem('sessionToken', data.token); } catch (e) {
+      console.warn('localStorage set failed', e);
+    }
+  }
+  setStatus('Welcome ' + (data.user?.name || '') + ' — opening app…');
+  setTimeout(() => { window.location.replace('/dashboard'); }, 600);
+  return;
+}
+
+// secondary fallback (agar success flag na ho, sirf token ho)
+if (data && data.token) {
+  try { localStorage.setItem('sessionToken', data.token); } catch (e) {
+    console.warn('localStorage set failed', e);
+  }
   setStatus('Welcome ' + (data.user?.name || '') + ' — opening app…');
   setTimeout(() => { window.location.replace('/dashboard'); }, 400);
   return;
 }
 
-
-          // fallback: backend may return { token: '<sessionToken>', user: {...} }
-          if (data && data.token) {
-            try { localStorage.setItem('sessionToken', data.token); } catch(e) { console.warn('localStorage set failed', e); }
-            setStatus('Welcome ' + (data.user?.name || '') + ' — opening app…');
-            setTimeout(() => { window.location.replace('/dashboard'); }, 400);
-            return;
-          }
 
           // another fallback: backend returns user object but no explicit success flag
           if (data && data.user) {

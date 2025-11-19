@@ -324,6 +324,7 @@ app.post('/internal/tg-sync', async (req, res) => {
  * - Creates access token (JWT_SECRET) and returns as "token" in JSON
  */
 // Consume one-time token and set HttpOnly session cookie + return access token
+// Consume one-time token and set proper refresh + return access token
 app.post("/auth/consume-token", async (req, res) => {
   try {
     const { token } = req.body;
@@ -349,13 +350,7 @@ app.post("/auth/consume-token", async (req, res) => {
     const user = await User.findOne({ userId: payload.sub });
     if (!user) return res.status(404).json({ error: "user_not_found" });
 
-    // 🔹 SAME FORMAT as routes/auth.js (login + refresh)
-    const accessToken = jwt.sign(
-      { userId: user.userId, id: user._id },
-      process.env.JWT_SECRET,
-      { expiresIn: "15m" }
-    );
-
+    // ✅ 1) Proper REFRESH token (same as /api/auth/refresh expects)
     const refreshToken = jwt.sign(
       { userId: user.userId },
       process.env.REFRESH_SECRET,
@@ -371,27 +366,27 @@ app.post("/auth/consume-token", async (req, res) => {
       maxAge: 7 * 24 * 60 * 60 * 1000,
     });
 
-    console.log(
-      "[consume-token] issued tokens for",
-      user.userId,
-      "cookie refresh_token set, accessToken len:",
-      accessToken.length
+    // ✅ 2) Access token (same payload as /login)
+    const accessToken = jwt.sign(
+      { userId: user.userId, id: user._id },
+      process.env.JWT_SECRET,
+      { expiresIn: "15m" }
     );
 
+    // ✅ 3) Return token so frontend localStorage me rakh sake
     return res.json({
+      // success flag optional, but rakh lete hain:
       success: true,
-      token: accessToken, // 🔹 frontend ke liye
-      user: {
-        userId: user.userId,
-        name: user.name,
-        tgId: user.tgId || null,
-      },
+      token: accessToken,
+      user: { id: user.userId, name: user.name, tgId: user.tgId || null },
     });
   } catch (err) {
     console.error("/auth/consume-token error", err && (err.stack || err.message || err));
     return res.status(500).json({ error: "server_error" });
   }
 });
+
+
 
 
 
