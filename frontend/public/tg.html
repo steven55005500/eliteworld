@@ -31,7 +31,14 @@
         function $(id){ return document.getElementById(id); }
         function setStatus(text){ $('status').innerText = text; }
 
-        // read token from query (bot sends ?token=...)
+        // Helper: build redirect URL with token as query (backup for Telegram/mobile)
+        function buildDashboardUrl(accessToken) {
+          const base = '/dashboard';
+          if (!accessToken) return base;
+          return base + '?token=' + encodeURIComponent(accessToken);
+        }
+
+        // read token from query (bot sends ?token=... or ?oneTimeToken=...)
         const params = new URLSearchParams(window.location.search);
         const token = params.get('token') || params.get('oneTimeToken');
 
@@ -54,9 +61,7 @@
             body: JSON.stringify({ token })
           });
 
-          // If backend responded with CORS block or network error, resp.ok will be false or fetch would have thrown.
           if (!resp.ok) {
-            // Try to parse response body for a helpful message
             let body = null;
             try { body = await resp.json(); } catch(e){ /* ignore */ }
             const msg = (body && (body.error || body.message)) ? (body.error || body.message) : `Server returned ${resp.status}`;
@@ -65,48 +70,57 @@
             return;
           }
 
-          // backend may either set HttpOnly cookie (preferred) and return success, or return token in JSON for fallback.
-const data = await resp.json().catch(() => ({}));
+          const data = await resp.json().catch(() => ({}));
 
-// primary happy path
-if (data && (data.success || data.ok)) {
-  if (data.token) {
-    try { localStorage.setItem('sessionToken', data.token); } catch (e) {
-      console.warn('localStorage set failed', e);
-    }
-  }
-  setStatus('Welcome ' + (data.user?.name || '') + ' — opening app…');
-  setTimeout(() => { window.location.replace('/dashboard'); }, 600);
-  return;
-}
+          // ---- PRIMARY HAPPY PATH ----
+          if (data && (data.success || data.ok)) {
+            let accessToken = data.token || null;
 
-// secondary fallback (agar success flag na ho, sirf token ho)
-if (data && data.token) {
-  try { localStorage.setItem('sessionToken', data.token); } catch (e) {
-    console.warn('localStorage set failed', e);
-  }
-  setStatus('Welcome ' + (data.user?.name || '') + ' — opening app…');
-  setTimeout(() => { window.location.replace('/dashboard'); }, 400);
-  return;
-}
+            if (accessToken) {
+              try { localStorage.setItem('sessionToken', accessToken); } catch (e) {
+                console.warn('localStorage set failed', e);
+              }
+            }
 
+            setStatus('Welcome ' + (data.user?.name || '') + ' — opening app…');
 
-          // another fallback: backend returns user object but no explicit success flag
-          if (data && data.user) {
-            setStatus('Welcome ' + (data.user.name || '') + ' — opening app…');
-            setTimeout(() => { window.location.replace('/dashboard'); }, 400);
+            const target = buildDashboardUrl(accessToken);
+            setTimeout(() => { window.location.replace(target); }, 600);
             return;
           }
 
-          // unknown response
+          // ---- SECONDARY: sirf token ho, success flag na ho ----
+          if (data && data.token) {
+            let accessToken = data.token;
+
+            try { localStorage.setItem('sessionToken', accessToken); } catch (e) {
+              console.warn('localStorage set failed', e);
+            }
+
+            setStatus('Welcome ' + (data.user?.name || '') + ' — opening app…');
+
+            const target = buildDashboardUrl(accessToken);
+            setTimeout(() => { window.location.replace(target); }, 400);
+            return;
+          }
+
+          // ---- THIRD: user ho magar token na ho ----
+          if (data && data.user) {
+            setStatus('Welcome ' + (data.user.name || '') + ' — opening app…');
+            const target = buildDashboardUrl(null);
+            setTimeout(() => { window.location.replace(target); }, 400);
+            return;
+          }
+
+          // ---- UNKNOWN RESPONSE ----
           setStatus('Auth succeeded but response missing expected payload. Opening app anyway…');
-          setTimeout(() => { window.location.replace('/dashboard'); }, 600);
+          const target = buildDashboardUrl(null);
+          setTimeout(() => { window.location.replace(target); }, 600);
 
         } catch (err) {
           console.error('consume-token error', err);
           setStatus('Network error. Could not contact server.');
           $('sub').innerText = 'Check your internet connection or try again.';
-          // show a manual open-app button to let user try opening main site
           const openBtn = $('openApp');
           openBtn.href = '/dashboard';
           $('action').style.display = 'block';
