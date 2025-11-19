@@ -113,7 +113,7 @@
             setStatus('Authenticating via Telegram WebApp…');
             $('sub').innerText = 'Verifying your Telegram session.';
 
-            const url = (BACKEND_ORIGIN ? BACKEND_ORIGIN : '') + '/auth/telegram-webapp-login';
+const url = (BACKEND_ORIGIN ? BACKEND_ORIGIN : '') + '/api/auth/telegram-webapp-login';
 
             const resp = await fetch(url, {
               method: 'POST',
