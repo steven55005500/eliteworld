@@ -431,9 +431,17 @@ try {
     }
 
     // Prepare credit values
-    const amt = Number(d.amount || 0);
-    const preTP = Number(user.tradePower || 0);
-    const priorDeposits = await Deposit.countDocuments({ userId: user.userId });
+// Prepare credit values
+const amt = Number(d.amount || 0);
+const preTP = Number(user.tradePower || 0);
+
+// COUNT prior deposits EXCLUDING the current deposit (important for admin/manual flows)
+const priorDeposits = await Deposit.countDocuments({
+  userId: user.userId,
+  _id: { $ne: d._id }
+});
+
+console.log('[ADMIN APPROVE] depositId=', String(d._id), 'userId=', user.userId, 'priorDeposits(excluding current)=', priorDeposits);
 
     // Start transaction for DB writes that must be atomic (Deposit + User credit + lots creation)
     session.startTransaction();
@@ -479,6 +487,11 @@ try {
 
       // Now bump tradePower + persist
       userDoc.tradePower = Math.round((Number(userDoc.tradePower || 0) + amt) * 1e4) / 1e4;
+      if (priorDeposits === 0 && !userDoc.isFirstPurchaseDone) {
+  userDoc.isFirstPurchaseDone = true;
+  console.log('[ADMIN APPROVE] marking isFirstPurchaseDone for', userDoc.userId);
+}
+
       await userDoc.save({ session });
 
       // create lot for deposit (this util may mutate userDoc.roiLots in-memory)
