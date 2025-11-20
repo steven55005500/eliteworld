@@ -23,160 +23,95 @@
     </div>
   <script src="https://telegram.org/js/telegram-web-app.js"></script>
 
-    <script>
-      (async function () {
-        const BACKEND_ORIGIN = 'https://eliteworld-production.up.railway.app'; // backend origin
+  <script>
+(async function () {
+  const BACKEND_ORIGIN = 'https://eliteworld-production.up.railway.app';
 
-        function $(id){ return document.getElementById(id); }
-        function setStatus(text){ $('status').innerText = text; }
+  function $(id){ return document.getElementById(id); }
+  function setStatus(text){ console.info('[webapp] ' + text); $('status').innerText = text; }
 
-        function buildDashboardUrl(accessToken) {
-          const base = '/dashboard';
-          if (!accessToken) return base;
-          return base + '?token=' + encodeURIComponent(accessToken);
-        }
+  function buildDashboardUrl(accessToken) {
+    const base = '/dashboard';
+    if (!accessToken) return base;
+    return base + '?token=' + encodeURIComponent(accessToken);
+  }
 
-        const params = new URLSearchParams(window.location.search);
-        const token = params.get('token') || params.get('oneTimeToken');
+  const params = new URLSearchParams(window.location.search);
+  const token = params.get('token') || params.get('oneTimeToken');
 
-        // Try Telegram WebApp object
-        const tg = (window.Telegram && window.Telegram.WebApp) ? window.Telegram.WebApp : null;
+  const tg = (window.Telegram && window.Telegram.WebApp) ? window.Telegram.WebApp : null;
 
-        // 1️⃣ If we already have token in URL (inline web_app button flow) -> existing logic
-        if (token) {
-          try {
-            setStatus('Authenticating with server…');
-            const url = (BACKEND_ORIGIN ? BACKEND_ORIGIN : '') + '/auth/consume-token';
+  const openBtn = $('openApp');
+  $('action').style.display = 'none';
 
-            const resp = await fetch(url, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              credentials: 'include',
-              body: JSON.stringify({ token })
-            });
+  async function doFetch(path, payload) {
+    const url = BACKEND_ORIGIN + path;
+    console.info('[webapp] POST', url, payload);
+    return fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify(payload)
+    });
+  }
 
-            if (!resp.ok) {
-              let body = null;
-              try { body = await resp.json(); } catch(e){ /* ignore */ }
-              const msg = (body && (body.error || body.message)) ? (body.error || body.message) : `Server returned ${resp.status}`;
-              setStatus('Authentication failed: ' + msg);
-              $('sub').innerText = 'If this persists, contact support.';
-              return;
-            }
+  function showFallbackOpen(target = '/dashboard') {
+    $('sub').innerText = 'If nothing happens, click Open App.';
+    openBtn.href = target;
+    $('action').style.display = 'block';
+  }
 
-            const data = await resp.json().catch(() => ({}));
+  try {
+    if (token) {
+      setStatus('Authenticating with server…');
+      const resp = await doFetch('/auth/consume-token', { token });
+      if (!resp.ok) {
+        let body = {};
+        try { body = await resp.json(); } catch(e){}
+        const msg = (body && (body.error || body.message)) ? (body.error || body.message) : `Server returned ${resp.status}`;
+        setStatus('Authentication failed: ' + msg);
+        showFallbackOpen('/dashboard');
+        return;
+      }
+      const data = await resp.json().catch(()=>({}));
+      const accessToken = data.token || null;
+      if (accessToken) try { localStorage.setItem('sessionToken', accessToken); } catch(e){}
+      setStatus('Welcome ' + (data.user?.name || '') + ' — opening app…');
+      setTimeout(()=> window.location.replace(buildDashboardUrl(accessToken)), 400);
+      return;
+    }
 
-            if (data && (data.success || data.ok)) {
-              let accessToken = data.token || null;
-              if (accessToken) {
-                try { localStorage.setItem('sessionToken', accessToken); } catch (e) {}
-              }
-              setStatus('Welcome ' + (data.user?.name || '') + ' — opening app…');
-              const target = buildDashboardUrl(accessToken);
-              setTimeout(() => { window.location.replace(target); }, 600);
-              return;
-            }
+    if (tg && tg.initData && tg.initData.length > 0) {
+      setStatus('Authenticating via Telegram WebApp…');
+      $('sub').innerText = 'Verifying your Telegram session.';
+      const resp = await doFetch('/api/auth/telegram-webapp-login', { initData: tg.initData });
+      if (!resp.ok) {
+        let body = {};
+        try { body = await resp.json(); } catch(e){}
+        const msg = (body && (body.error || body.message)) ? (body.error || body.message) : `Server returned ${resp.status}`;
+        setStatus('Telegram auth failed: ' + msg);
+        showFallbackOpen('/dashboard');
+        return;
+      }
+      const data = await resp.json().catch(()=>({}));
+      const accessToken = data.token || null;
+      if (accessToken) try { localStorage.setItem('sessionToken', accessToken); } catch(e){}
+      setStatus('Welcome ' + (data.user?.name || '') + ' — opening app…');
+      setTimeout(()=> window.location.replace(buildDashboardUrl(accessToken)), 400);
+      return;
+    }
 
-            if (data && data.token) {
-              let accessToken = data.token;
-              try { localStorage.setItem('sessionToken', accessToken); } catch (e) {}
-              setStatus('Welcome ' + (data.user?.name || '') + ' — opening app…');
-              const target = buildDashboardUrl(accessToken);
-              setTimeout(() => { window.location.replace(target); }, 400);
-              return;
-            }
+    setStatus('No token or Telegram context found.');
+    $('sub').innerText = 'Please open this page from the EliteWorld Telegram bot (press the button inside the bot).';
+    showFallbackOpen('/dashboard');
+  } catch (err) {
+    console.error('webapp error', err);
+    setStatus('Network error. Could not contact server.');
+    $('sub').innerText = 'Check your internet connection or try opening from the bot again.';
+    showFallbackOpen('/dashboard');
+  }
+})();
+</script>
 
-            if (data && data.user) {
-              setStatus('Welcome ' + (data.user.name || '') + ' — opening app…');
-              const target = buildDashboardUrl(null);
-              setTimeout(() => { window.location.replace(target); }, 400);
-              return;
-            }
-
-            setStatus('Auth succeeded but response missing expected payload. Opening app anyway…');
-            const target = buildDashboardUrl(null);
-            setTimeout(() => { window.location.replace(target); }, 600);
-          } catch (err) {
-            console.error('consume-token error', err);
-            setStatus('Network error. Could not contact server.');
-            $('sub').innerText = 'Check your internet connection or try again.';
-            const openBtn = $('openApp');
-            openBtn.href = '/dashboard';
-            $('action').style.display = 'block';
-          }
-          return;
-        }
-
-        // 2️⃣ No token in URL -> try Telegram WebApp initData (Menu button / pure WebApp case)
-        if (tg && tg.initData && tg.initData.length > 0) {
-          try {
-            setStatus('Authenticating via Telegram WebApp…');
-            $('sub').innerText = 'Verifying your Telegram session.';
-
-const url = (BACKEND_ORIGIN ? BACKEND_ORIGIN : '') + '/api/auth/telegram-webapp-login';
-
-            const resp = await fetch(url, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              credentials: 'include',
-              body: JSON.stringify({ initData: tg.initData })
-            });
-
-            if (!resp.ok) {
-              let body = null;
-              try { body = await resp.json(); } catch(e){ /* ignore */ }
-              const msg = (body && (body.error || body.message)) ? (body.error || body.message) : `Server returned ${resp.status}`;
-              setStatus('Telegram auth failed: ' + msg);
-              $('sub').innerText = 'Try opening from the bot again or contact support.';
-              return;
-            }
-
-            const data = await resp.json().catch(() => ({}));
-
-            if (data && (data.success || data.ok)) {
-              let accessToken = data.token || null;
-              if (accessToken) {
-                try { localStorage.setItem('sessionToken', accessToken); } catch (e) {}
-              }
-              setStatus('Welcome ' + (data.user?.name || '') + ' — opening app…');
-              const target = buildDashboardUrl(accessToken);
-              setTimeout(() => { window.location.replace(target); }, 600);
-              return;
-            }
-
-            if (data && data.token) {
-              let accessToken = data.token;
-              try { localStorage.setItem('sessionToken', accessToken); } catch (e) {}
-              setStatus('Welcome ' + (data.user?.name || '') + ' — opening app…');
-              const target = buildDashboardUrl(accessToken);
-              setTimeout(() => { window.location.replace(target); }, 400);
-              return;
-            }
-
-            if (data && data.user) {
-              setStatus('Welcome ' + (data.user.name || '') + ' — opening app…');
-              const target = buildDashboardUrl(null);
-              setTimeout(() => { window.location.replace(target); }, 400);
-              return;
-            }
-
-            setStatus('Telegram auth ok but response incomplete. Opening app…');
-            const target = buildDashboardUrl(null);
-            setTimeout(() => { window.location.replace(target); }, 600);
-            return;
-
-          } catch (err) {
-            console.error('telegram-webapp-login error', err);
-            setStatus('Network error during Telegram auth.');
-            $('sub').innerText = 'Check your connection or try from the bot again.';
-            return;
-          }
-        }
-
-        // 3️⃣ Neither token nor Telegram context -> show friendly error
-        setStatus('No token or Telegram context found.');
-        $('sub').innerText = 'Please open this page from the EliteWorld Telegram bot (press the button inside the bot).';
-      })();
-    </script>
   </body>
 </html>
