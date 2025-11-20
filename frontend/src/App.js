@@ -1,7 +1,8 @@
 // src/App.jsx
-import React from "react";
+import React, { useEffect, useState } from "react";
 import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
 import { useAuth, AuthProvider } from "./context/AuthContext";
+import apiAdmin from "./api/axiosAdmin";
 
 /* ------------ User pages ------------- */
 import Login from "./user/pages/Login";
@@ -18,7 +19,7 @@ import FriendsPage from "./user/pages/FriendsPage";
 import Introduction from "./user/pages/Introduction";
 
 /* ------------ Admin pages ------------ */
-import AdminLayout from "./admin//components/AdminLayout"; // layout with Sidebar + topbar + Outlet
+import AdminLayout from "./admin/components/AdminLayout"; // layout with Sidebar + topbar + Outlet
 import AdminPanel from "./admin/pages/AdminPanel.jsx";
 import AdminUsers from "./admin/pages/AdminUsers.jsx";
 import AdminROI from "./admin/pages/AdminROI.jsx";
@@ -35,10 +36,40 @@ function RequireAuth({ children }) {
   return user ? children : <Navigate to="/login" replace />;
 }
 
-// Admin guard uses admintoken presence (existing approach)
+// Admin guard: validate admin token with backend to avoid UI flicker
 function RequireAdmin({ children }) {
-  const hasAdmin = !!localStorage.getItem("admintoken");
-  return hasAdmin ? children : <Navigate to="/admin/login" replace />;
+  const [status, setStatus] = useState("checking"); // checking | ok | no
+
+  useEffect(() => {
+    let mounted = true;
+    const token = localStorage.getItem("admintoken");
+    if (!token) {
+      if (mounted) setStatus("no");
+      return () => { mounted = false; };
+    }
+
+    (async () => {
+      try {
+        // apiAdmin will attach admintoken & X-Admin header automatically
+        const res = await apiAdmin.get("/me");
+        if (!mounted) return;
+        if (res?.status === 200) setStatus("ok");
+        else setStatus("no");
+      } catch (e) {
+        if (mounted) setStatus("no");
+      }
+    })();
+
+    return () => { mounted = false; };
+  }, []);
+
+  if (status === "checking") {
+    return <div style={{ padding: 24 }}>Checking admin session…</div>;
+  }
+  if (status === "no") {
+    return <Navigate to="/admin/login" replace />;
+  }
+  return children;
 }
 
 // Public-only for user register (prevents showing register if already logged-in)
