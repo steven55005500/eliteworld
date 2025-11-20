@@ -12,6 +12,17 @@ const IncomeHistory = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  const safeNumber = (v) => {
+    // attempt robust parsing: accept numbers, numeric strings, BigNumber-like strings
+    if (v === undefined || v === null) return 0;
+    if (typeof v === "number" && Number.isFinite(v)) return v;
+    // strip commas and non-numeric suffixes (like " USD")
+    const cleaned = String(v).replace(/,/g, "").trim();
+    // try parseFloat
+    const n = parseFloat(cleaned);
+    return Number.isFinite(n) ? n : 0;
+  };
+
   const fetchAllHistory = async () => {
     setLoading(true);
     try {
@@ -30,13 +41,16 @@ const IncomeHistory = () => {
         api.get("/roi/history").catch(() => ({ data: { history: [] } })), // new endpoint
       ]);
 
+      // DEBUG: temporary log to inspect ROI payload (remove in prod)
+      console.log("ROI history raw response:", roiRes?.data);
+
       // Normalize each list into a common shape
       const withdrawHistory =
         withdrawRes.data.history?.map((item) => ({
           _id: item._id,
           type: "Withdraw",
           status: item.status ?? "Processed",
-          amount: Number(item.amount || 0),
+          amount: safeNumber(item.amount || item.value || item.credit),
           createdAt: item.createdAt,
         })) || [];
 
@@ -45,7 +59,7 @@ const IncomeHistory = () => {
           _id: item._id,
           type: "Exchange to TP",
           status: item.status ?? "Completed",
-          amount: Number(item.amount || 0),
+          amount: safeNumber(item.amount || item.value),
           createdAt: item.createdAt,
         })) || [];
 
@@ -54,7 +68,7 @@ const IncomeHistory = () => {
           _id: item._id,
           type: "Deposit (Trade Power Buy)",
           status: item.status ?? "Completed",
-          amount: Number(item.amount || 0),
+          amount: safeNumber(item.amount || item.value),
           createdAt: item.createdAt,
         })) || [];
 
@@ -63,23 +77,35 @@ const IncomeHistory = () => {
         incomeRes.data.history?.map((item) => ({
           _id: item._id,
           type: item.type, // "Direct" or "Level 1".."Level 10"
-          status: "Credited",
-          amount: Number(item.amount || 0),
+          status: item.status ?? "Credited",
+          amount: safeNumber(item.amount || item.value || item.reward),
           createdAt: item.createdAt,
-          fromUserId: item.fromUserId, // (optional to show)
+          fromUserId: item.fromUserId,
         })) || [];
 
       // ROI / Daily earnings history from backend
       const roiHistory =
-        roiRes.data.history?.map((item) => ({
-          _id: item._id,
-          type: item.type || "Daily ROI",
-          status: item.status ?? "Credited",
-          amount: Number(item.amount || 0),
-          createdAt: item.createdAt,
-          lotId: item.lotId,
-          dayIndex: item.dayIndex,
-        })) || [];
+        roiRes.data.history?.map((item) => {
+          // roi endpoint may use different field names: amount | credited | value | reward
+          const rawAmount =
+            item.amount ??
+            item.value ??
+            item.credit ??
+            item.credited ??
+            item.reward ??
+            item.total ??
+            0;
+          return {
+            _id: item._id,
+            type: item.type || "Daily ROI",
+            status: item.status ?? "Credited",
+            amount: safeNumber(rawAmount),
+            createdAt: item.createdAt,
+            lotId: item.lotId,
+            dayIndex: item.dayIndex,
+            raw: item, // keep raw for debug if needed
+          };
+        }) || [];
 
       // Merge & sort desc by createdAt (most recent first)
       const combined = [
@@ -100,12 +126,24 @@ const IncomeHistory = () => {
   };
 
   // UI helpers
-  const formatAmount = (n) => (Number.isFinite(n) ? n.toFixed(4) : "0.0000");
+  // show up to 6 decimals; if positive but rounds to 0 at 4 decimals, show <0.0001
+  const formatAmount = (n) => {
+    const num = Number(n || 0);
+    if (!Number.isFinite(num)) return "0";
+    const abs = Math.abs(num);
+    if (abs > 0 && abs < 0.00005) {
+      // extremely small -> show as <0.0001 (or <0.00005 threshold)
+      return "<0.0001";
+    }
+    // display 6 decimals but trim trailing zeros
+    return num.toFixed(6).replace(/\.?0+$/, "");
+  };
+
   const isWithdraw = (t) => t === "Withdraw";
   const isDeposit = (t) => t?.includes("Deposit");
   const isExchange = (t) => t === "Exchange to TP";
   const isIncome = (t) => t === "Direct" || (t && t.startsWith && t.startsWith("Level "));
-  const isRoi = (t) => t === "Daily ROI" || t === "ROI";
+  const isRoi = (t) => t === "Daily ROI" || t === "ROI" || (t && t.toLowerCase && t.toLowerCase().includes("roi"));
 
   const badgeClass = (type) => {
     if (isWithdraw(type)) return "bg-red-100 text-red-600";
@@ -122,7 +160,13 @@ const IncomeHistory = () => {
     return "text-green-600";
   };
 
-  const signFor = (type) => (isWithdraw(type) ? "-" : "+");
+  const signFor = (type, amount) => {
+    // Withdrawals negative, everything else positive (show + for credits)
+    if (isWithdraw(type)) return "-";
+    // For zero amounts show nothing or +
+    if (!amount || Number(amount) === 0) return "+";
+    return "+";
+  };
 
   return (
     <div className="min-h-screen bg-purple-50 py-6 px-4">
@@ -162,7 +206,7 @@ const IncomeHistory = () => {
 
                     {/* Optional extra info for ROI or referral */}
                     <div className="text-gray-400 text-xs">
-                      {new Date(item.createdAt).toLocaleString()}
+                      {item.createdAt ? new Date(item.createdAt).toLocaleString() : ""}
                       {isIncome(item.type) && item.fromUserId ? (
                         <span className="ml-2 text-gray-400">• from: {item.fromUserId}</span>
                       ) : null}
@@ -174,7 +218,7 @@ const IncomeHistory = () => {
                 </div>
 
                 <div className={`${amountClass(item.type)} font-semibold text-sm`}>
-                  {signFor(item.type)} {formatAmount(item.amount)}
+                  {signFor(item.type, item.amount)} {formatAmount(item.amount)}
                 </div>
               </div>
             </div>
