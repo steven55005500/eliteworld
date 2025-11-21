@@ -562,6 +562,7 @@ router.post("/deposits/:id/reject", adminAuth, async (req, res) => {
 
 /* ------------------ POST /api/admin/deposits/manual (enhanced) ------------------ */
 /* ------------------ POST /api/admin/deposits/manual (auto-credit on verified on-chain transfer) ------------------ */
+/* ------------------ POST /api/admin/deposits/manual (auto-credit on verified on-chain transfer) ------------------ */
 router.post("/deposits/manual", adminAuth, async (req, res) => {
   try {
     if (!Deposit) return res.status(500).json({ message: "Deposit model missing" });
@@ -578,11 +579,10 @@ router.post("/deposits/manual", adminAuth, async (req, res) => {
       autoCredit = false, // manual override (trusted gateway)
     } = req.body || {};
 
-
-    // 🔹 Yahan se change: fake / khali hash ignore karo
+    // 🔹 normalize + clean hash from body (txHash OR txnHash)
     let hashFromBody = (txHash || req.body?.txnHash || "").trim();
 
-    // sirf real 0x... waale hash ko hi use karo (66 chars)
+    // sirf real tx hash (0x se start + 66 chars) ko hi maan-na
     const isProbablyRealHash =
       hashFromBody.startsWith("0x") && hashFromBody.length === 66;
 
@@ -590,14 +590,15 @@ router.post("/deposits/manual", adminAuth, async (req, res) => {
 
     if (!userId) return res.status(400).json({ message: "userId required" });
     const amt = Number(amount || 0);
-    if (!Number.isFinite(amt) || amt <= 0) return res.status(400).json({ message: "Invalid amount" });
+    if (!Number.isFinite(amt) || amt <= 0) {
+      return res.status(400).json({ message: "Invalid amount" });
+    }
 
     // verify user exists
     const user = await User.findOne({ userId }).select("userId name email").lean();
     if (!user) return res.status(404).json({ message: "User not found" });
 
- 
-    // Idempotency: if txHash already exists
+    /* ---------- Idempotency: if txHash already exists (only when real hash) ---------- */
     if (hash) {
       const existing = await Deposit.findOne({ txHash: hash }).lean();
       if (existing) {
@@ -609,9 +610,15 @@ router.post("/deposits/manual", adminAuth, async (req, res) => {
           });
         }
         if (existing.status === "confirmed" || existing.credited) {
-          return res.status(200).json({ message: "Deposit with this txHash already processed", deposit: existing });
+          return res.status(200).json({
+            message: "Deposit with this txHash already processed",
+            deposit: existing
+          });
         }
-        return res.status(200).json({ message: "Deposit with this txHash already exists", deposit: existing });
+        return res.status(200).json({
+          message: "Deposit with this txHash already exists",
+          deposit: existing
+        });
       }
     }
 
@@ -622,6 +629,7 @@ router.post("/deposits/manual", adminAuth, async (req, res) => {
     let receipt = null;
     let matchedTransfer = null;
 
+    // --------- Agar real hash diya hai to chain check karo ---------
     if (hash) {
       try {
         const provider = getProvider();
@@ -635,15 +643,11 @@ router.post("/deposits/manual", adminAuth, async (req, res) => {
         } else {
           if (receipt.status === 1) {
             // receipt found + success -> try to find Transfer log to admin custody address
-            // We need the token contract address and admin/custody address
             const tokenAddr = (process.env.USDT_BSC_CONTRACT || "").toLowerCase();
             if (!tokenAddr) {
-              // can't validate logs without token addr, leave pending
               initialStatus = "pending";
               noteSuffix = " | tx confirmed but token contract not configured";
             } else {
-              // normalize adminAddr (who receives funds)
-              // get admin wallet address (from getBscWallet wrapper)
               let adminAddr = null;
               try {
                 const { wallet } = getBscWallet(); // uses JsonRpcProvider + Wallet
@@ -653,55 +657,31 @@ router.post("/deposits/manual", adminAuth, async (req, res) => {
                 adminAddr = null;
               }
 
-              // Search receipt.logs for Transfer to adminAddr from user (or any from)
-              // Transfer topic:
               const TRANSFER_TOPIC = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef";
-
-              // Helper to pad address to topic hex (right 20 bytes)
               const addrTopic = (a) => "0x" + a.toLowerCase().replace(/^0x/, "").padStart(64, "0");
 
               for (const lg of receipt.logs || []) {
                 try {
                   if (!lg.address) continue;
-                  if (lg.address.toLowerCase() !== tokenAddr) continue; // only token contract logs
+                  if (lg.address.toLowerCase() !== tokenAddr) continue;
 
                   if (!lg.topics || lg.topics.length === 0) continue;
                   if (lg.topics[0].toLowerCase() !== TRANSFER_TOPIC) continue;
 
-                  // topics: [topic0, from, to]
                   const toTopic = lg.topics[2]?.toLowerCase?.() || null;
-                  const valueHex = lg.data; // value in hex
-                  // If adminAddr is available, ensure the 'to' matches admin
-                  if (adminAddr && toTopic !== addrTopic(adminAddr)) {
-                    // it's a transfer but to someone else; skip
-                    continue;
-                  }
+                  if (adminAddr && toTopic !== addrTopic(adminAddr)) continue;
 
-                  // parse value
-                  const valueBN = BigInt(valueHex);
-                  // need decimals
                   const tokenDecimals = Number(process.env.USDT_DECIMALS || 18);
-                  // compute human amount: valueBN / (10**decimals)
-                  // We'll compare by normalizing both to smallest unit (integers)
-                  const expectedUnits = BigInt(String(amt * (10 ** tokenDecimals)).split(".")[0]);
-                  // But multiplication with floats can be unsafe; instead calculate as:
-                  // expectedUnits = BigInt(Math.round(amt * 10**tokenDecimals)) ---- JS float issues, but acceptable for small decimals
-                  // Simpler: convert amt string precisely
-                  // We'll use parseUnits from ethers for exact conversion
                   let expectedUnitsBig;
                   try {
-                    expectedUnitsBig = parseUnits(String(amt), tokenDecimals);
-                    // parseUnits returns BigNumber (ethers) — convert to BigInt
-                    expectedUnitsBig = BigInt(expectedUnitsBig.toString());
-                  } catch (puErr) {
-                    // fallback crude
+                    const parsed = parseUnits(String(amt), tokenDecimals);
+                    expectedUnitsBig = BigInt(parsed.toString());
+                  } catch {
                     expectedUnitsBig = BigInt(Math.round(amt * Math.pow(10, tokenDecimals)));
                   }
 
                   const logValueBig = BigInt(lg.data ?? "0x0");
-
                   if (logValueBig === expectedUnitsBig) {
-                    // found exact matching transfer to admin
                     matchedTransfer = {
                       log: lg,
                       fromTopic: lg.topics[1],
@@ -709,26 +689,20 @@ router.post("/deposits/manual", adminAuth, async (req, res) => {
                       value: logValueBig,
                     };
                     break;
-                  } else {
-                    // possible mismatch (maybe token uses different decimals)
-                    // allow small tolerance? better to require exact match
-                    continue;
                   }
                 } catch (inner) {
-                  // ignore parse issues, continue scanning logs
                   console.error("Error parsing receipt log:", inner);
                 }
-              } // end for logs
+              }
 
               if (matchedTransfer) {
                 initialStatus = "on_chain_confirmed";
                 noteSuffix = ` | tx confirmed & transfer found (block ${receipt.blockNumber})`;
               } else {
-                // no matching transfer found, leave pending for manual check
                 initialStatus = "pending";
                 noteSuffix = ` | tx confirmed but no matching Transfer to custody found`;
               }
-            } // tokenAddr present
+            }
           } else {
             initialStatus = "pending";
             noteSuffix = ` | tx mined but failed (block ${receipt.blockNumber})`;
@@ -739,55 +713,64 @@ router.post("/deposits/manual", adminAuth, async (req, res) => {
         initialStatus = "pending";
         noteSuffix = " | tx verify error";
       }
-    } // end if hash
+    }
 
-  const now = new Date();
+    const now = new Date();
 
-// base object without txHash
-const depObj = {
-  userId: user.userId,
-  amount: amt,
-  currency,
-  method: method || (hash ? "manual_with_tx" : "manual"),
-  status: initialStatus,
-  note: (note || "") + noteSuffix,
-  processedAt: initialStatus === "confirmed" ? now : null,
-  createdAt: now,
-  adminCreated: req.admin?.email || null,
-  txMeta: txMeta || (receipt
-    ? {
-        blockNumber: receipt.blockNumber,
-        gasUsed: receipt.gasUsed?.toString?.() ?? null,
-        cumulativeGasUsed: receipt.cumulativeGasUsed?.toString?.() ?? null,
-        status: receipt.status,
-        logs: (receipt.logs || []).length,
-      }
-    : null),
-  credited: false,
-};
+    // 🔹 base deposit object WITHOUT txHash by default
+    const depObj = {
+      userId: user.userId,
+      amount: amt,
+      currency,
+      method: method || (hash ? "manual_with_tx" : "manual"),
+      status: initialStatus,
+      note: (note || "") + noteSuffix,
+      processedAt: initialStatus === "confirmed" ? now : null,
+      createdAt: now,
+      adminCreated: req.admin?.email || null,
+      txMeta:
+        txMeta ||
+        (receipt
+          ? {
+              blockNumber: receipt.blockNumber,
+              gasUsed: receipt.gasUsed?.toString?.() ?? null,
+              cumulativeGasUsed: receipt.cumulativeGasUsed?.toString?.() ?? null,
+              status: receipt.status,
+              logs: (receipt.logs || []).length,
+            }
+          : null),
+      credited: false,
+    };
 
-// 🔑 sirf tab txHash add karo jab real hash ho
-if (hash) {
-  depObj.txHash = hash;
-}
-
+    // 🔑 sirf tab txHash store karo jab real hash ho
+    if (hash) {
+      depObj.txHash = hash;
+    }
 
     let created;
     try {
       created = await Deposit.create(depObj);
     } catch (e) {
-  if (e && (e.code === 11000 || e.code === 11001) && hash) {
-    const existing = await Deposit.findOne({ txHash: hash }).lean();
-    return res.status(409).json({
-      message: "Duplicate txHash (insert prevented)",
-      deposit: existing,
-    });
-  }
-  throw e;
-}
+      // 11000/11001 => duplicate key (likely txHash)
+      if (e && (e.code === 11000 || e.code === 11001)) {
+        // agar real hash tha to us hash se existing deposit nikaalo
+        if (hash) {
+          const existing = await Deposit.findOne({ txHash: hash }).lean();
+          return res.status(409).json({
+            message: "Duplicate txHash (insert prevented)",
+            deposit: existing,
+          });
+        }
+        // warna generic duplicate error
+        return res.status(409).json({
+          message: "Duplicate key error on deposit insert",
+          detail: String(e.message || e),
+        });
+      }
+      throw e;
+    }
 
-
-    // If we found a matching on-chain transfer (or autoCredit explicitly set), auto-credit now
+    // Auto-credit condition
     const shouldAutoCredit = autoCredit || Boolean(matchedTransfer);
 
     if (shouldAutoCredit) {
@@ -798,8 +781,6 @@ if (hash) {
         if (!depCheck) throw new Error("Deposit vanished after create (unexpected)");
 
         if (!depCheck.credited) {
-          const amtNum = Number(depCheck.amount || 0);
-            
           depCheck.status = "confirmed";
           depCheck.processedAt = new Date();
           depCheck.credited = true;
@@ -813,7 +794,10 @@ if (hash) {
         session.endSession();
 
         const fresh = await Deposit.findById(created._id).lean();
-        return res.status(201).json({ message: "Deposit created and auto-credited.", deposit: fresh });
+        return res.status(201).json({
+          message: "Deposit created and auto-credited.",
+          deposit: fresh,
+        });
       } catch (creditErr) {
         await session.abortTransaction();
         session.endSession();
@@ -829,17 +813,24 @@ if (hash) {
 
     // default: return created deposit for manual admin review
     return res.status(201).json({
-      message: created.status === "on_chain_confirmed"
-        ? "Manual deposit created (on-chain confirmed). Awaiting admin approval/credit."
-        : "Manual deposit created (pending). Awaiting admin approval.",
+      message:
+        created.status === "on_chain_confirmed"
+          ? "Manual deposit created (on-chain confirmed). Awaiting admin approval/credit."
+          : "Manual deposit created (pending). Awaiting admin approval.",
       deposit: created,
     });
-
   } catch (e) {
-    console.error("admin/deposits manual create error:", e && e.stack ? e.stack : e);
-    res.status(500).json({ message: "Manual deposit create failed", detail: String(e.message || e) });
+    console.error(
+      "admin/deposits manual create error:",
+      e && e.stack ? e.stack : e
+    );
+    res.status(500).json({
+      message: "Manual deposit create failed",
+      detail: String(e.message || e),
+    });
   }
 });
+
 
 
 
