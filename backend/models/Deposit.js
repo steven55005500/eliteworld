@@ -13,7 +13,6 @@ const DepositSchema = new mongoose.Schema(
     currency: { type: String, default: "USDT" },       // NEW
     method: { type: String, default: "manual" },       // NEW manual / manual_with_tx / auto / deposit_scan
 
-    // Status now includes on_chain_confirmed for chain-confirmed-but-not-admin-approved
     status: {
       type: String,
       enum: ["pending", "on_chain_confirmed", "confirmed", "rejected"],
@@ -22,24 +21,23 @@ const DepositSchema = new mongoose.Schema(
 
     network: { type: String, default: "BSC/BEP20" },
 
-    // Critical: UNIQUE sparse prevents duplicates
+    // 🔴 IMPORTANT: yahan se default & unique hata diya
     txHash: {
       type: String,
-      default: null,
-      index: true,
-      sparse: true,      // allows many nulls
-      unique: true,      // prevents duplicate non-null
+      index: true,   // sirf normal index flag
+      // ❌ default: null  MAT RAKHNA
+      // ❌ unique: true   yahan mat rakho
+      // ❌ sparse: true   yahan mat rakho
     },
 
-    txMeta: { type: mongoose.Schema.Types.Mixed, default: null }, // blockNumber, gasUsed, etc
+    txMeta: { type: mongoose.Schema.Types.Mixed, default: null },
 
     note: { type: String, default: null },
 
-    adminCreated: { type: String, default: null }, // who created deposit (admin or system)
-    processedAt: { type: Date, default: null }, // when processed (confirmed/rejected)
+    adminCreated: { type: String, default: null },
+    processedAt: { type: Date, default: null },
 
-    // NEW: crediting / audit fields
-    credited: { type: Boolean, default: false }, // if user's app balance was incremented
+    credited: { type: Boolean, default: false },
     creditedAt: { type: Date, default: null },
     adminConfirmedBy: { type: String, default: null },
     adminConfirmedAt: { type: Date, default: null },
@@ -49,5 +47,8 @@ const DepositSchema = new mongoose.Schema(
 
 // Helpful composite index
 DepositSchema.index({ userId: 1, ref: 1 });
+
+// ✅ Unique + sparse index yahan define karo (field pe nahi)
+DepositSchema.index({ txHash: 1 }, { unique: true, sparse: true, name: "txHash_1" });
 
 module.exports = mongoose.model("Deposit", DepositSchema);
