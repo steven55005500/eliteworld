@@ -489,6 +489,7 @@ console.log('[ADMIN APPROVE] depositId=', String(d._id), 'userId=', user.userId,
       userDoc.tradePower = Math.round((Number(userDoc.tradePower || 0) + amt) * 1e4) / 1e4;
       if (priorDeposits === 0 && !userDoc.isFirstPurchaseDone) {
   userDoc.isFirstPurchaseDone = true;
+  userDoc.isFirstPurchaseDone = true;
   console.log('[ADMIN APPROVE] marking isFirstPurchaseDone for', userDoc.userId);
 }
 
@@ -577,7 +578,15 @@ router.post("/deposits/manual", adminAuth, async (req, res) => {
       autoCredit = false, // manual override (trusted gateway)
     } = req.body || {};
 
-    const hashFromBody = txHash || req.body?.txnHash || null;
+
+    // 🔹 Yahan se change: fake / khali hash ignore karo
+    let hashFromBody = (txHash || req.body?.txnHash || "").trim();
+
+    // sirf real 0x... waale hash ko hi use karo (66 chars)
+    const isProbablyRealHash =
+      hashFromBody.startsWith("0x") && hashFromBody.length === 66;
+
+    const hash = isProbablyRealHash ? hashFromBody : null;
 
     if (!userId) return res.status(400).json({ message: "userId required" });
     const amt = Number(amount || 0);
@@ -587,8 +596,7 @@ router.post("/deposits/manual", adminAuth, async (req, res) => {
     const user = await User.findOne({ userId }).select("userId name email").lean();
     if (!user) return res.status(404).json({ message: "User not found" });
 
-    const hash = hashFromBody ? String(hashFromBody).trim() : null;
-
+ 
     // Idempotency: if txHash already exists
     if (hash) {
       const existing = await Deposit.findOne({ txHash: hash }).lean();
