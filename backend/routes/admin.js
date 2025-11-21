@@ -741,38 +741,51 @@ router.post("/deposits/manual", adminAuth, async (req, res) => {
       }
     } // end if hash
 
-    const now = new Date();
-    const depObj = {
-      userId: user.userId,
-      amount: amt,
-      currency,
-      method: method || (hash ? "manual_with_tx" : "manual"),
-      status: initialStatus,
-      note: (note || "") + noteSuffix,
-      processedAt: initialStatus === "confirmed" ? now : null,
-      createdAt: now,
-      adminCreated: req.admin?.email || null,
-      txHash: hash,
-      txMeta: txMeta || (receipt ? {
+  const now = new Date();
+
+// base object without txHash
+const depObj = {
+  userId: user.userId,
+  amount: amt,
+  currency,
+  method: method || (hash ? "manual_with_tx" : "manual"),
+  status: initialStatus,
+  note: (note || "") + noteSuffix,
+  processedAt: initialStatus === "confirmed" ? now : null,
+  createdAt: now,
+  adminCreated: req.admin?.email || null,
+  txMeta: txMeta || (receipt
+    ? {
         blockNumber: receipt.blockNumber,
         gasUsed: receipt.gasUsed?.toString?.() ?? null,
         cumulativeGasUsed: receipt.cumulativeGasUsed?.toString?.() ?? null,
         status: receipt.status,
-        logs: (receipt.logs || []).length
-      } : null),
-      credited: false,
-    };
+        logs: (receipt.logs || []).length,
+      }
+    : null),
+  credited: false,
+};
+
+// 🔑 sirf tab txHash add karo jab real hash ho
+if (hash) {
+  depObj.txHash = hash;
+}
+
 
     let created;
     try {
       created = await Deposit.create(depObj);
     } catch (e) {
-      if (e && (e.code === 11000 || e.code === 11001)) {
-        const existing = await Deposit.findOne({ txHash: depObj.txHash }).lean();
-        return res.status(409).json({ message: "Duplicate txHash (insert prevented)", deposit: existing });
-      }
-      throw e;
-    }
+  if (e && (e.code === 11000 || e.code === 11001) && hash) {
+    const existing = await Deposit.findOne({ txHash: hash }).lean();
+    return res.status(409).json({
+      message: "Duplicate txHash (insert prevented)",
+      deposit: existing,
+    });
+  }
+  throw e;
+}
+
 
     // If we found a matching on-chain transfer (or autoCredit explicitly set), auto-credit now
     const shouldAutoCredit = autoCredit || Boolean(matchedTransfer);
