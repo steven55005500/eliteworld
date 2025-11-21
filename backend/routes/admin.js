@@ -751,24 +751,25 @@ router.post("/deposits/manual", adminAuth, async (req, res) => {
     try {
       created = await Deposit.create(depObj);
     } catch (e) {
-      // 11000/11001 => duplicate key (likely txHash)
-      if (e && (e.code === 11000 || e.code === 11001)) {
-        // agar real hash tha to us hash se existing deposit nikaalo
-        if (hash) {
-          const existing = await Deposit.findOne({ txHash: hash }).lean();
-          return res.status(409).json({
-            message: "Duplicate txHash (insert prevented)",
-            deposit: existing,
-          });
-        }
-        // warna generic duplicate error
-        return res.status(409).json({
-          message: "Duplicate key error on deposit insert",
-          detail: String(e.message || e),
-        });
-      }
-      throw e;
-    }
+  if (e && (e.code === 11000 || e.code === 11001)) {
+    console.error("Deposit duplicate key error:", e);
+
+    // Response me directly batao kaun sa field clash kar raha hai
+    return res.status(409).json({
+      message: "Duplicate key error on deposit insert",
+      keyPattern: e.keyPattern || null,
+      keyValue: e.keyValue || null,
+      indexName: e?.keyPattern ? Object.keys(e.keyPattern).join("_") : null,
+      raw: String(e.message || e),
+    });
+  }
+  console.error("Deposit create error (non-duplicate):", e);
+  return res.status(500).json({
+    message: "Manual deposit create failed",
+    detail: String(e.message || e),
+  });
+}
+
 
     // Auto-credit condition
     const shouldAutoCredit = autoCredit || Boolean(matchedTransfer);
