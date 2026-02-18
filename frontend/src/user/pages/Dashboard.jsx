@@ -151,11 +151,7 @@ export default function Dashboard() {
     );
   }
 
-  // if user is null after load, push to login (safe-guard)
-  if (!user) {
-    navigate("/login");
-    return null;
-  }
+  
 
   const totalEarned = n4(user?.totalEarned || 0);
   const tradePower = n4(user?.tradePower || 0);

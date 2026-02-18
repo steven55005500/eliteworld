@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import BottomNav from "../components/BottomNav";
-import axios from "axios";
+import api from "../../api/userAxios";
 
 function useReferralLink(user) {
   const code = user?.referralId || ""; // <-- ONLY REFERRAL CODE
@@ -28,9 +28,10 @@ export default function FriendsPage({ user }) {
       setLoading(true);
       setError(null);
       try {
-        const resp = await axios.get(
-          `/api/referrals/aggregate/${encodeURIComponent(userId)}`
-        );
+     const resp = await api.get(
+  `/referrals/aggregate/${encodeURIComponent(userId)}`
+);
+
         if (!mounted) return;
         setStats(resp.data);
       } catch (e) {
@@ -71,7 +72,7 @@ export default function FriendsPage({ user }) {
     setClaiming(true);
     setError(null);
     try {
-      const resp = await axios.post("/api/referrals/claim", { userId });
+const resp = await api.post("/referrals/claim", { userId });
 
       if (resp.data?.success) {
         // sirf claimableAmount ko clear kar
@@ -94,9 +95,10 @@ export default function FriendsPage({ user }) {
       // fresh stats refetch
       setTimeout(async () => {
         try {
-          const r = await axios.get(
-            `/api/referrals/aggregate/${encodeURIComponent(userId)}`
-          );
+          const r = await api.get(
+  `/referrals/aggregate/${encodeURIComponent(userId)}`
+);
+
           setStats(r.data);
         } catch (e) {}
       }, 600);

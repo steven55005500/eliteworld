@@ -1,15 +1,14 @@
-@"
 # Env
 .env
 backend/.env
 frontend/.env
 
 # Node modules
-backend/node_modules
-frontend/node_modules
+node_modules/
+backend/node_modules/
+frontend/node_modules/
 
 # Builds & logs
 frontend/build
 *.log
 .DS_Store
-"@ | Out-File -Encoding utf8 .gitignore

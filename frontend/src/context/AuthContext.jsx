@@ -7,10 +7,8 @@ const AuthContext = createContext();
 export { AuthContext };
 
 // Ensure axios sends cookies by default for ad-hoc axios usage
-axios.defaults.withCredentials = true;
-axios.defaults.headers.common["Content-Type"] = "application/json";
-api.defaults.withCredentials = true;
-
+ axios.defaults.headers.common["Content-Type"] = "application/json";
+ 
 // Set Authorization header when using token fallback on both axios and api
 export function setAuthToken(token) {
   if (token) {
@@ -55,55 +53,44 @@ export const AuthProvider = ({ children }) => {
     }
   }, []);
 
-  useEffect(() => {
-    let mounted = true;
-    (async () => {
-      try {
-        setLoading(true);
+useEffect(() => {
+  let mounted = true;
 
-        // 1) Try cookie-based auth (preferred)
-        const cookieResult = await fetchMeWithCookie();
-        if (cookieResult.ok) {
-          if (!mounted) return;
-          setUser(cookieResult.user);
-          // clear fallback token if any
-          localStorage.removeItem("sessionToken");
-          setSessionToken(null);
-          setAuthToken(null);
-          return;
-        }
+  (async () => {
+    try {
+      setLoading(true);
 
-        // 2) Fallback: try sessionToken from localStorage
-        const stored = localStorage.getItem("sessionToken");
-        if (stored) {
-          const tokenResult = await fetchMeWithToken(stored);
-          if (tokenResult.ok) {
-            if (!mounted) return;
-            setUser(tokenResult.user);
-            setSessionToken(stored);
-            localStorage.setItem("user", JSON.stringify(tokenResult.user));
-            localStorage.setItem("sessionToken", stored);
-            return;
-          } else {
-            // invalid fallback token
-            localStorage.removeItem("sessionToken");
-            setSessionToken(null);
-            setAuthToken(null);
-          }
-        }
+      const stored = localStorage.getItem("sessionToken");
 
-        // 3) No valid session
+      if (!stored) {
         if (mounted) setUser(null);
-      } catch (e) {
-        console.error("Auth init error:", e);
-        if (mounted) setUser(null);
-      } finally {
-        if (mounted) setLoading(false);
+        return;
       }
-    })();
 
-    return () => { mounted = false; };
-  }, [fetchMeWithCookie, fetchMeWithToken]);
+      setAuthToken(stored);
+
+      const resp = await api.get("/auth/me");
+
+      if (resp?.status === 200 && resp?.data?.user) {
+        if (!mounted) return;
+        setUser(resp.data.user);
+        localStorage.setItem("user", JSON.stringify(resp.data.user));
+      } else {
+        throw new Error("Invalid token");
+      }
+    } catch (error) {
+      console.log("Auth failed, clearing token");
+      localStorage.removeItem("sessionToken");
+      localStorage.removeItem("user");
+      setAuthToken(null);
+      if (mounted) setUser(null);
+    } finally {
+      if (mounted) setLoading(false);
+    }
+  })();
+
+  return () => { mounted = false; };
+}, []);
 
   const login = useCallback((userData, token) => {
     try {

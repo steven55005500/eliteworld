@@ -1,143 +1,64 @@
 // src/user/pages/Login.jsx
-import React, { useState } from "react";
+import React, { useEffect } from "react";
 import { useNavigate } from "react-router-dom";
-import api from "../../api/userAxios"; // path matches your project
-import { setAuthToken } from "../../context/AuthContext"; // adjust path if needed
+import { useAuth } from "../../context/AuthContext";
 
 const Login = () => {
   const navigate = useNavigate();
-  const [userId, setUserId] = useState("");
-  const [password, setPassword] = useState("");
-  const [loading, setLoading] = useState(false);
-  const [errMsg, setErrMsg] = useState("");
+  const { login } = useAuth();
 
-  // Try to confirm session when backend uses cookie-only auth
-  const confirmSessionThenNavigate = async () => {
-    try {
-      // cookie-first (api has withCredentials:true)
-      const res = await api.get("/auth/me");
-      if (res?.data?.user) {
-        localStorage.setItem("user", JSON.stringify(res.data.user));
-        navigate("/dashboard");
-        return true;
-      }
+  useEffect(() => {
+    // Create Telegram Script
+    const script = document.createElement("script");
+    script.src = "https://telegram.org/js/telegram-widget.js?22";
+    script.async = true;
+    script.setAttribute("data-telegram-login", "kaisehoaap_bot");
+    script.setAttribute("data-size", "large");
+    script.setAttribute("data-request-access", "write");
 
-      // fallback: if API didn't accept cookie, try stored sessionToken
-      const fallback = localStorage.getItem("sessionToken");
-      if (fallback) {
-        setAuthToken(fallback);
-        const res2 = await api.get("/auth/me");
-        if (res2?.data?.user) {
-          localStorage.setItem("user", JSON.stringify(res2.data.user));
+    // IMPORTANT
+    script.setAttribute(
+      "data-onauth",
+      "onTelegramAuth(user)"
+    );
+
+    window.onTelegramAuth = async function (user) {
+      try {
+        const res = await fetch(
+          "https://eliteinfinity.live/api/auth/telegram",
+          {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify(user),
+          }
+        );
+
+        const data = await res.json();
+
+        if (data.success && data.token) {
+          login(data.user || {}, data.token);
           navigate("/dashboard");
-          return true;
+        } else {
+          alert("Telegram login failed");
         }
+      } catch (err) {
+        console.error("Telegram login error:", err);
       }
+    };
 
-      setErrMsg("Session check failed after login.");
-      return false;
-    } catch (e) {
-      console.error("[login] session confirm failed:", e);
-      setErrMsg("Could not confirm session after login.");
-      return false;
-    }
-  };
-
-  const handleLogin = async (e) => {
-    e.preventDefault();
-    setErrMsg("");
-    setLoading(true);
-
-    try {
-      // clear previous
-      localStorage.removeItem("sessionToken");
-      localStorage.removeItem("token");
-      localStorage.removeItem("user");
-
-      const res = await api.post("/auth/login", { userId, password });
-      console.log("[login] /auth/login response:", res?.status, res?.data, res?.headers);
-
-      const data = res?.data || {};
-      // backend may return token in `accessToken`, `token`, or `access_token`
-      const token = data?.accessToken || data?.token || data?.access_token;
-
-   if (token) {
-  localStorage.setItem("sessionToken", token);
-  setAuthToken(token);
-  try {
-    const me = await api.get('/auth/me');
-    if (me?.data?.user) localStorage.setItem('user', JSON.stringify(me.data.user));
-  } catch(e) { /* ignore */ }
-  navigate('/dashboard');
-  return;
-}
-
-
-      // if success true or 200 but no token -> maybe cookie-based flow
-      if (data?.success === true || res.status === 200) {
-        await confirmSessionThenNavigate();
-        return;
-      }
-
-      // fallback: show server message
-      const msg = data?.message || data?.msg || "Login failed (no token)";
-      setErrMsg(msg);
-    } catch (err) {
-      console.error("[login] error:", err);
-      const msg =
-        err?.response?.data?.message ||
-        err?.response?.data?.msg ||
-        err?.message ||
-        (err?.code === "ERR_NETWORK" ? "Network Error — cannot reach API" : "Invalid credentials");
-      setErrMsg(msg);
-    } finally {
-      setLoading(false);
-    }
-  };
+    document.getElementById("telegram-button").appendChild(script);
+  }, [login, navigate]);
 
   return (
     <div className="min-h-screen flex items-center justify-center bg-gray-100">
-      <div className="w-80 bg-white p-6 rounded-lg shadow">
-        <h2 className="text-center font-bold text-xl mb-4">User Login</h2>
+      <div className="w-80 bg-white p-6 rounded-lg shadow text-center">
+        <h2 className="font-bold text-xl mb-6">
+          Login with Telegram
+        </h2>
 
-        {errMsg && (
-          <div className="mb-3 text-sm text-red-600 text-center" role="alert" aria-live="polite">
-            {errMsg}
-          </div>
-        )}
-
-        <form onSubmit={handleLogin}>
-          <input
-            name="userId"
-            type="text"
-            placeholder="User ID"
-            value={userId}
-            onChange={(e) => setUserId(e.target.value)}
-            required
-            autoComplete="username"
-            className="w-full mb-3 p-2 border rounded"
-          />
-
-          <input
-            name="password"
-            type="password"
-            placeholder="Password"
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            required
-            autoComplete="current-password"
-            className="w-full mb-4 p-2 border rounded"
-          />
-
-          <button
-            type="submit"
-            disabled={loading}
-            aria-busy={loading}
-            className={`w-full py-2 rounded text-white ${loading ? "bg-gray-400" : "bg-green-500 hover:bg-green-600"}`}
-          >
-            {loading ? "Logging in..." : "Login"}
-          </button>
-        </form>
+        <div id="telegram-button"></div>
       </div>
     </div>
   );

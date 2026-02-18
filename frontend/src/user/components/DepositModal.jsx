@@ -108,76 +108,33 @@ export default function DepositWizardModal({ isOpen, onClose, onDepositSuccess }
     }
   };
 
-  const startPayment = async () => {
-    if (!minOk) return alert("Min $0 USDT required.");
-    try {
-      setSubmitting(true);
+const startPayment = async () => {
+  if (!minOk) return alert("Min $0 USDT required.");
 
-      const token = tokenRef.current;
-      if (!token) throw new Error("Session expired. Please log in again.");
+  try {
+    setSubmitting(true);
 
-      // Backend should return { ref, amount, address, network, expiresAtISO }
-      const res = await api.post("/deposit/initiate", { amount: parseFloat(amount) });
-      const data = res.data;
-      setSession(data);
-      setStep(2);
-      setStatus("pending");
-      finalizeCalledRef.current = false;
+    const res = await api.post("/deposit/initiate", {
+      amount: parseFloat(amount)
+    });
 
-      // countdown
-      const expiry = new Date(data.expiresAtISO).getTime();
-      const tick = () => {
-        const left = Math.max(0, Math.floor((expiry - Date.now()) / 1000));
-        if (isMountedRef.current) setSecondsLeft(left);
-        if (left === 0 && isMountedRef.current) setStatus((s) => (s === "received" ? s : "expired"));
-      };
-      tick();
-      if (countdownRef.current) clearInterval(countdownRef.current);
-      countdownRef.current = setInterval(tick, 1000);
+    const data = res.data;
+    setSession(data);
+    setStep(2);
+    setStatus("pending");
+    finalizeCalledRef.current = false;
 
-      // start polling status every 5s
-      if (pollRef.current) clearInterval(pollRef.current);
-      pollRef.current = setInterval(async () => {
-        try {
-          const r = await api.get("/deposit/status", { params: { ref: data.ref } });
-          const s = r.data?.status || "pending";
-          if (isMountedRef.current) setStatus(s);
-          // if received -> stop polling
-          if (s === "received" || s === "expired") {
-            if (pollRef.current) {
-              clearInterval(pollRef.current);
-              pollRef.current = null;
-            }
-          }
-        } catch (err) {
-          // NEW: treat 404 as likely finalized (scanner deleted pending after finalize)
-          const code = err?.response?.status;
-          if (code === 404) {
-            // stop polling
-            if (pollRef.current) {
-              clearInterval(pollRef.current);
-              pollRef.current = null;
-            }
-            // treat as received: set status and invoke success refresh
-            if (isMountedRef.current) setStatus("received");
-            try {
-              // inform parent/app to refresh user state
-              if (typeof onDepositSuccess === "function") onDepositSuccess();
-              // best-effort attempt to refresh profile locally
-              await tryRefreshUser();
-            } catch (e) { /* ignore */ }
-            return;
-          }
-          // keep polling even on other transient errors
-        }
-      }, 5000);
-    } catch (e) {
-      console.error(e);
-      alert(e?.response?.data?.message || e.message || "Failed to start deposit");
-    } finally {
-      if (isMountedRef.current) setSubmitting(false);
+  } catch (e) {
+    if (e?.response?.status === 401) {
+      alert("Session expired. Please login again.");
+      return;
     }
-  };
+    alert(e?.response?.data?.message || "Failed to start deposit");
+  } finally {
+    setSubmitting(false);
+  }
+};
+
 
   // finalize function (idempotent guard)
  const finalize = async (opts = {}) => {
